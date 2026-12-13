@@ -33,6 +33,7 @@ import {
   Satellite,
   Eye,
   FastForward,
+  Moon,
 } from "lucide";
 import { JulianDate } from "cesium";
 import "cesium/Build/Cesium/Widgets/widgets.css";
@@ -40,6 +41,7 @@ import "./style.css";
 import {
   createGlobe,
   type ClockState,
+  type EclipseHudState,
   type Globe,
   type SatelliteHudState,
 } from "./globe";
@@ -60,6 +62,7 @@ import {
   utcMinutesOfDay,
 } from "./sunlight";
 import { CRAFTS } from "./satellites";
+import { ECLIPSE_EVENTS } from "./eclipse";
 
 const icon = (name: string, cls = "") =>
   `<i data-lucide="${name}" class="${cls}"></i>`;
@@ -96,6 +99,7 @@ const icons = () =>
       Satellite,
       Eye,
       FastForward,
+      Moon,
     },
   });
 const $ = <T extends HTMLElement = HTMLElement>(selector: string) =>
@@ -189,9 +193,31 @@ $("#app").innerHTML = `
     </div>
   </section>
 
+  <section id="eclipse-panel" class="panel side-panel" aria-label="Solar eclipse simulator and lunar view" hidden>
+    <div class="panel-heading"><h2>Eclipses &amp; Moon</h2><button class="mini-button" id="close-eclipse" aria-label="Close eclipse controls">${icon("x")}</button></div>
+    <span class="eyebrow panel-subhead">TOTAL SOLAR ECLIPSES</span>
+    <div class="craft-list">${ECLIPSE_EVENTS.map((e) => `<button class="craft-card" data-eclipse="${e.id}" type="button"><span class="craft-swatch" style="background:#f5c878"></span><span><strong>${e.dateLabel} · ${e.name}</strong><small>${e.region} · ${e.maxDuration}</small></span></button>`).join("")}</div>
+    <div class="slider-block" style="margin-top:12px">
+      <div class="slider-labels"><span class="eyebrow">UMBRA PASS</span><span id="eclipse-time" class="mono-meta">—</span></div>
+      <input id="eclipse-slider" type="range" min="0" max="1000" step="1" value="500" aria-label="Eclipse timeline scrubber" disabled />
+    </div>
+    <div class="control-row" style="margin-bottom:10px">
+      <button id="eclipse-play" class="action-button" style="flex:1" type="button" disabled>${icon("play")} <span>Play Shadow</span></button>
+      <button id="eclipse-clear" class="action-button" type="button">${icon("rotate-ccw")} <span>Clear</span></button>
+    </div>
+    <div class="telemetry-grid">
+      <div><span>UMBRA RADIUS</span><strong id="eclipse-umbra">—</strong></div>
+      <div><span>LUNAR PHASE</span><strong id="lunar-phase">—</strong></div>
+      <div><span>MOON DISTANCE</span><strong id="lunar-distance">—</strong></div>
+      <div><span>ELONGATION</span><strong id="lunar-elongation">—</strong></div>
+    </div>
+    <button id="focus-moon" class="action-button wide" type="button">${icon("moon")} <span>Frame the Moon</span></button>
+  </section>
+
   <nav class="demo-dock" aria-label="Interactive demonstrations">
     <button id="dock-sunlight" class="dock-button" type="button" aria-expanded="false" aria-controls="sunlight-panel">${icon("sun")}<span>Sunlight</span><span class="dock-dot" aria-hidden="true"></span></button>
     <button id="dock-satellites" class="dock-button" type="button" aria-expanded="false" aria-controls="satellites-panel">${icon("satellite")}<span>Satellites</span><span class="dock-dot" aria-hidden="true"></span></button>
+    <button id="dock-eclipse" class="dock-button" type="button" aria-expanded="false" aria-controls="eclipse-panel">${icon("moon")}<span>Eclipses</span><span class="dock-dot" aria-hidden="true"></span></button>
   </nav>
 
   <div id="toast" class="toast" role="status" hidden></div>
@@ -335,6 +361,7 @@ const panels: { panelId: string; buttonId: string }[] = [
   { panelId: "layers-panel", buttonId: "layers" },
   { panelId: "sunlight-panel", buttonId: "dock-sunlight" },
   { panelId: "satellites-panel", buttonId: "dock-satellites" },
+  { panelId: "eclipse-panel", buttonId: "dock-eclipse" },
 ];
 function setOpenPanel(panelId: string | null) {
   for (const entry of panels) {
@@ -362,6 +389,65 @@ $("#dock-satellites").onclick = () => {
   }
 };
 $("#close-satellites").onclick = () => setOpenPanel(null);
+$("#dock-eclipse").onclick = () => {
+  const opening = $("#eclipse-panel").hidden;
+  togglePanel("eclipse-panel");
+  if (opening) {
+    ready((g) => {
+      if (!g.getEclipseState().activeEvent) g.selectEclipse("2027-aug-02");
+    });
+  }
+};
+$("#close-eclipse").onclick = () => setOpenPanel(null);
+
+let lastEclipsePlayRendered: boolean | null = null;
+function syncEclipseUI(state: EclipseHudState) {
+  const active = state.activeEvent;
+  document
+    .querySelectorAll<HTMLButtonElement>("[data-eclipse]")
+    .forEach((btn) => {
+      btn.classList.toggle("selected", btn.dataset.eclipse === active?.id);
+    });
+  const slider = $<HTMLInputElement>("#eclipse-slider");
+  slider.disabled = !active;
+  if (active && document.activeElement !== slider) {
+    slider.value = String(Math.round(state.progress * 1000));
+  }
+  const playBtn = $<HTMLButtonElement>("#eclipse-play");
+  playBtn.disabled = !active;
+  if (lastEclipsePlayRendered !== state.playing) {
+    lastEclipsePlayRendered = state.playing;
+    playBtn.classList.toggle("active", state.playing);
+    playBtn.innerHTML = `${icon(state.playing ? "pause" : "play")} <span>${state.playing ? "Pause Shadow" : "Play Shadow"}</span>`;
+    icons();
+  }
+  $("#eclipse-time").textContent = active && globe ? formatUtcTime(globe.getTime()) : "—";
+  $("#eclipse-umbra").textContent = state.shadow
+    ? `${Math.round(state.shadow.umbraRadiusKm)} km`
+    : active
+      ? "Off limb"
+      : "—";
+  $("#lunar-phase").textContent =
+    `${state.lunar.phaseName} (${Math.round(state.lunar.illuminationPct)}%)`;
+  $("#lunar-distance").textContent =
+    `${Math.round(state.lunar.distanceKm).toLocaleString("en-US")} km`;
+  $("#lunar-elongation").textContent = `${state.lunar.elongationDeg.toFixed(1)}°`;
+  $("#dock-eclipse").classList.toggle("feature-active", Boolean(active));
+}
+
+document.querySelectorAll<HTMLButtonElement>("[data-eclipse]").forEach(
+  (button) =>
+    (button.onclick = () =>
+      ready((g) => g.selectEclipse(button.dataset.eclipse!))),
+);
+$<HTMLInputElement>("#eclipse-slider").oninput = (event) => {
+  const fraction = Number((event.target as HTMLInputElement).value) / 1000;
+  ready((g) => g.setEclipseProgress(fraction));
+};
+$("#eclipse-play").onclick = () =>
+  ready((g) => g.setEclipsePlaying(!g.getEclipseState().playing));
+$("#eclipse-clear").onclick = () => ready((g) => g.clearEclipse());
+$("#focus-moon").onclick = () => ready((g) => g.focusMoon());
 
 let satFastForward = false;
 let lastCupolaRendered: boolean | null = null;
@@ -771,6 +857,7 @@ createGlobe(
   notify,
   syncClockUI,
   syncSatUI,
+  syncEclipseUI,
 )
   .then((value) => {
     globe = value;

@@ -29,6 +29,13 @@ import {
   Material,
   PointPrimitiveCollection,
   PolylineCollection,
+  PrimitiveCollection,
+  Primitive,
+  GeometryInstance,
+  PolygonGeometry,
+  PolygonHierarchy,
+  ColorGeometryInstanceAttribute,
+  PerInstanceColorAppearance,
   LabelCollection,
   LabelStyle,
   HorizontalOrigin,
@@ -52,6 +59,15 @@ import {
   type OrbitalElements,
   type SatelliteState,
 } from "./satellites";
+import {
+  ECLIPSE_EVENTS,
+  computeEclipseShadow,
+  computeLunarTelemetry,
+  sampleEclipsePath,
+  type EclipseEvent,
+  type EclipseShadow,
+  type LunarTelemetry,
+} from "./eclipse";
 
 /** Signed rotation about the viewing ray that puts geodetic north screen-up. */
 export function northAngle(camera: Camera, center: Cartesian3): number {
@@ -92,11 +108,20 @@ export type SatelliteHudState = {
   telemetry: SatelliteState | null;
 };
 
+export type EclipseHudState = {
+  activeEvent: EclipseEvent | null;
+  progress: number;
+  playing: boolean;
+  shadow: EclipseShadow | null;
+  lunar: LunarTelemetry;
+};
+
 export async function createGlobe(
   onView: (view: ViewState) => void,
   onError: (message: string) => void,
   onClock?: (clock: ClockState) => void,
   onSatellite?: (sat: SatelliteHudState) => void,
+  onEclipse?: (eclipse: EclipseHudState) => void,
 ) {
   // Orbit uses CesiumJS but does not connect to Cesium ion services.
   CreditDisplay.cesiumCredit = new Credit("", true);
@@ -381,6 +406,131 @@ export async function createGlobe(
     emitSatHud();
   };
 
+  // Eclipse shadow primitives (created only when an eclipse event is active)
+  let activeEclipse: EclipseEvent | null = null;
+  let eclipsePlaying = false;
+  let lastEclipseShadowTime = -Infinity;
+  let lastEclipseShadow: EclipseShadow | null = null;
+  let lastEclipseHudNotify = 0;
+  const eclipseShadows = scene.primitives.add(
+    new PrimitiveCollection(),
+  ) as PrimitiveCollection;
+  const eclipseLines = scene.primitives.add(
+    new PolylineCollection(),
+  ) as PolylineCollection;
+  const eclipsePathLine = eclipseLines.add({
+    positions: [],
+    width: 3.5,
+    material: Material.fromType("PolylineGlow", {
+      glowPower: 0.3,
+      color: Color.fromCssColorString("#f5c878"),
+    }),
+    show: false,
+  });
+  const eclipseUmbraOutline = eclipseLines.add({
+    positions: [],
+    width: 2.5,
+    material: Material.fromType("PolylineGlow", {
+      glowPower: 0.35,
+      color: Color.fromCssColorString("#fbbf24"),
+    }),
+    show: false,
+  });
+
+  const makeShadowPolygon = (
+    positions: Cartesian3[],
+    height: number,
+    color: Color,
+  ) =>
+    new Primitive({
+      geometryInstances: new GeometryInstance({
+        geometry: new PolygonGeometry({
+          polygonHierarchy: new PolygonHierarchy(positions),
+          height,
+          vertexFormat: PerInstanceColorAppearance.FLAT_VERTEX_FORMAT,
+        }),
+        attributes: {
+          color: ColorGeometryInstanceAttribute.fromColor(color),
+        },
+      }),
+      appearance: new PerInstanceColorAppearance({
+        flat: true,
+        translucent: true,
+        closed: false,
+      }),
+      asynchronous: false,
+      allowPicking: false,
+    });
+
+  const eclipseProgressAt = (event: EclipseEvent, time: JulianDate) => {
+    const start = JulianDate.fromIso8601(event.startIso);
+    const end = JulianDate.fromIso8601(event.endIso);
+    const span = JulianDate.secondsDifference(end, start);
+    if (span <= 0) return 0.5;
+    return CesiumMath.clamp(
+      JulianDate.secondsDifference(time, start) / span,
+      0,
+      1,
+    );
+  };
+
+  const emitEclipseHud = (force = false) => {
+    if (!onEclipse) return;
+    const now = performance.now();
+    if (!force && now - lastEclipseHudNotify < 150) return;
+    lastEclipseHudNotify = now;
+    const time = viewer.clock.currentTime;
+    onEclipse({
+      activeEvent: activeEclipse,
+      progress: activeEclipse ? eclipseProgressAt(activeEclipse, time) : 0,
+      playing: eclipsePlaying,
+      shadow: lastEclipseShadow,
+      lunar: computeLunarTelemetry(time),
+    });
+  };
+
+  const updateEclipse = (time: JulianDate) => {
+    if (!activeEclipse) {
+      if (eclipseShadows.length > 0) eclipseShadows.removeAll();
+      eclipsePathLine.show = false;
+      eclipseUmbraOutline.show = false;
+      lastEclipseShadow = null;
+      return;
+    }
+    const timeSeconds = time.dayNumber * 86400 + time.secondsOfDay;
+    if (Math.abs(timeSeconds - lastEclipseShadowTime) < 1) return;
+    lastEclipseShadowTime = timeSeconds;
+
+    eclipseShadows.removeAll();
+    const shadow = computeEclipseShadow(time);
+    lastEclipseShadow = shadow;
+    if (!shadow) {
+      eclipseUmbraOutline.show = false;
+      emitEclipseHud();
+      return;
+    }
+    const bandAlphas = [42, 46, 52, 62, 78];
+    shadow.penumbraBands.forEach((ring, idx) => {
+      eclipseShadows.add(
+        makeShadowPolygon(
+          ring,
+          1500 + idx * 600,
+          Color.fromBytes(5, 8, 16, bandAlphas[idx] ?? 50),
+        ),
+      );
+    });
+    eclipseShadows.add(
+      makeShadowPolygon(
+        shadow.umbraRing,
+        5200,
+        Color.fromBytes(2, 3, 7, 240),
+      ),
+    );
+    eclipseUmbraOutline.positions = [...shadow.umbraRing, shadow.umbraRing[0]];
+    eclipseUmbraOutline.show = true;
+    emitEclipseHud();
+  };
+
   // preUpdate also fires on idle ticks; only calculate lunar state when drawing.
   scene.preRender.addEventListener((_scene, time) => {
     moonLabel.position = moonPosition(time);
@@ -395,6 +545,7 @@ export async function createGlobe(
         : 0;
     }
     updateSatellites(time);
+    updateEclipse(time);
   });
   const controller = scene.screenSpaceCameraController;
   controller.minimumZoomDistance = 100;
@@ -494,6 +645,13 @@ export async function createGlobe(
         dt * timeSpeed,
         new JulianDate(),
       );
+      if (eclipsePlaying && activeEclipse) {
+        const start = JulianDate.fromIso8601(activeEclipse.startIso);
+        const end = JulianDate.fromIso8601(activeEclipse.endIso);
+        if (JulianDate.greaterThan(viewer.clock.currentTime, end)) {
+          viewer.clock.currentTime = JulianDate.clone(start);
+        }
+      }
       if (chaseDawn) {
         const sun = subsolarPoint(viewer.clock.currentTime);
         camera.setView({
@@ -507,6 +665,7 @@ export async function createGlobe(
       }
       scene.requestRender();
       emitClock();
+      if (activeEclipse) emitEclipseHud();
     }
 
     if (satEnabled && cupolaMode) {
@@ -663,6 +822,7 @@ export async function createGlobe(
       liveTime = true;
       timeSpeed = 0;
       chaseDawn = false;
+      eclipsePlaying = false;
       viewer.clock.clockStep = ClockStep.SYSTEM_CLOCK;
       viewer.clock.currentTime = JulianDate.now();
     } else {
@@ -674,6 +834,7 @@ export async function createGlobe(
     }
     scene.requestRender();
     emitClock(true);
+    emitEclipseHud(true);
   };
 
   const setTimeSpeed = (secondsPerRealSecond: number) => {
@@ -830,8 +991,107 @@ export async function createGlobe(
     emitSatHud(true);
   };
 
+  const selectEclipse = (eventId: string) => {
+    const event = ECLIPSE_EVENTS.find((e) => e.id === eventId);
+    if (!event) return;
+    stopZoom();
+    stopChaseDawn();
+    exitCupola(false);
+    activeEclipse = event;
+    eclipsePlaying = false;
+    lastEclipseShadowTime = -Infinity;
+    eclipsePathLine.positions = sampleEclipsePath(event, 120);
+    eclipsePathLine.show = true;
+    const peak = JulianDate.fromIso8601(event.peakIso);
+    setTime(peak);
+    const shadow = computeEclipseShadow(peak);
+    lastEclipseShadow = shadow;
+    if (shadow) {
+      fly(shadow.latitude, shadow.longitude, 11_500_000, 1.8);
+    }
+    scene.requestRender();
+    emitEclipseHud(true);
+  };
+
+  const setEclipseProgress = (fraction: number) => {
+    if (!activeEclipse) return;
+    eclipsePlaying = false;
+    timeSpeed = 0;
+    const start = JulianDate.fromIso8601(activeEclipse.startIso);
+    const end = JulianDate.fromIso8601(activeEclipse.endIso);
+    const span = JulianDate.secondsDifference(end, start);
+    const t = JulianDate.addSeconds(
+      start,
+      CesiumMath.clamp(fraction, 0, 1) * span,
+      new JulianDate(),
+    );
+    lastEclipseShadowTime = -Infinity;
+    setTime(t);
+  };
+
+  const setEclipsePlaying = (play: boolean) => {
+    if (!activeEclipse) return;
+    eclipsePlaying = play;
+    if (play) {
+      setTimeSpeed(480); // 8 eclipse minutes per real second
+    } else {
+      setTimeSpeed(0);
+    }
+    emitEclipseHud(true);
+  };
+
+  const clearEclipse = () => {
+    activeEclipse = null;
+    eclipsePlaying = false;
+    lastEclipseShadow = null;
+    lastEclipseShadowTime = -Infinity;
+    eclipseShadows.removeAll();
+    eclipsePathLine.show = false;
+    eclipseUmbraOutline.show = false;
+    setTime(null);
+    emitEclipseHud(true);
+  };
+
+  const focusMoon = () => {
+    stopZoom();
+    stopChaseDawn();
+    exitCupola(false);
+    camera.cancelFlight();
+    const time = viewer.clock.currentTime;
+    const moonPos = moonPosition(time);
+    const moonDir = Cartesian3.normalize(moonPos, new Cartesian3());
+    const ref =
+      Math.abs(moonDir.z) < 0.9 ? Cartesian3.UNIT_Z : Cartesian3.UNIT_X;
+    const side = Cartesian3.normalize(
+      Cartesian3.cross(moonDir, ref, new Cartesian3()),
+      new Cartesian3(),
+    );
+    const up = Cartesian3.normalize(
+      Cartesian3.cross(side, moonDir, new Cartesian3()),
+      new Cartesian3(),
+    );
+    // Offset beside Earth so Earth's curved limb frames the real phased Moon ahead.
+    const camPos = Cartesian3.add(
+      Cartesian3.multiplyByScalar(moonDir, -24_000_000, new Cartesian3()),
+      Cartesian3.multiplyByScalar(side, 9_200_000, new Cartesian3()),
+      new Cartesian3(),
+    );
+    const lookDir = Cartesian3.normalize(
+      Cartesian3.subtract(moonPos, camPos, new Cartesian3()),
+      new Cartesian3(),
+    );
+    camera.flyTo({
+      destination: camPos,
+      orientation: { direction: lookDir, up },
+      duration: matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 1.8,
+    });
+    scene.requestRender();
+    emitEclipseHud(true);
+  };
+
   emitClock(true);
   emitSatHud(true);
+  emitEclipseHud(true);
 
   return {
     viewer,
@@ -913,6 +1173,20 @@ export async function createGlobe(
       cupola: cupolaMode,
       liveElements: satLiveElements,
       telemetry: lastSatTelemetry,
+    }),
+    selectEclipse,
+    setEclipseProgress,
+    setEclipsePlaying,
+    clearEclipse,
+    focusMoon,
+    getEclipseState: (): EclipseHudState => ({
+      activeEvent: activeEclipse,
+      progress: activeEclipse
+        ? eclipseProgressAt(activeEclipse, viewer.clock.currentTime)
+        : 0,
+      playing: eclipsePlaying,
+      shadow: lastEclipseShadow,
+      lunar: computeLunarTelemetry(viewer.clock.currentTime),
     }),
   };
 }
