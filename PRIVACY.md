@@ -11,6 +11,7 @@ host or third-party service.
 | Esri / ArcGIS | Default satellite layer | Tile requests reveal viewed geographic areas and zoom levels |
 | NASA GIBS | Selecting the NASA layer | Tile requests reveal viewed geographic areas and zoom levels |
 | Open-Meteo | Submitting a city-name search | The submitted search text; no remote autocomplete |
+| CelesTrak | Opening the Satellites tracker | Public NORAD orbital element requests for ISS, Hubble, Landsat 9, and Aqua |
 | Google Fonts | Loading the page | Font and stylesheet requests, IP address and HTTP metadata |
 
 Requests to each external provider also expose normal connection/request metadata.

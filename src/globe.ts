@@ -26,6 +26,9 @@ import {
   type Camera,
   Transforms,
   Matrix4,
+  Material,
+  PointPrimitiveCollection,
+  PolylineCollection,
   LabelCollection,
   LabelStyle,
   HorizontalOrigin,
@@ -40,6 +43,15 @@ import {
   nightLightsAlpha,
   subsolarPoint,
 } from "./sunlight";
+import {
+  CRAFTS,
+  fetchLiveElements,
+  propagateOrbit,
+  sampleFootprintCircle,
+  sampleOrbitArc,
+  type OrbitalElements,
+  type SatelliteState,
+} from "./satellites";
 
 /** Signed rotation about the viewing ray that puts geodetic north screen-up. */
 export function northAngle(camera: Camera, center: Cartesian3): number {
@@ -72,10 +84,19 @@ export type ClockState = {
   nightLights: boolean;
 };
 
+export type SatelliteHudState = {
+  enabled: boolean;
+  craftId: string;
+  cupola: boolean;
+  liveElements: boolean;
+  telemetry: SatelliteState | null;
+};
+
 export async function createGlobe(
   onView: (view: ViewState) => void,
   onError: (message: string) => void,
   onClock?: (clock: ClockState) => void,
+  onSatellite?: (sat: SatelliteHudState) => void,
 ) {
   // Orbit uses CesiumJS but does not connect to Cesium ion services.
   CreditDisplay.cesiumCredit = new Credit("", true);
@@ -157,6 +178,209 @@ export async function createGlobe(
     pixelOffset: new Cartesian2(0, -18),
   });
   const earthOccluder = new Occluder(new BoundingSphere(Cartesian3.ZERO, 1), Cartesian3.ZERO);
+  // Satellite tracking primitives (hidden when off; zero overhead until enabled)
+  let satEnabled = false;
+  let satCraftId = CRAFTS[0].id;
+  let cupolaMode = false;
+  let satLiveElements = false;
+  let satElementsFetched = false;
+  const craftElements = new Map<string, OrbitalElements>(
+    CRAFTS.map((c) => [c.id, c.fallback]),
+  );
+  const satLines = scene.primitives.add(new PolylineCollection()) as PolylineCollection;
+  const satPoints = scene.primitives.add(new PointPrimitiveCollection()) as PointPrimitiveCollection;
+  const satLabels = scene.primitives.add(new LabelCollection()) as LabelCollection;
+  const satTrackLine = satLines.add({
+    positions: [],
+    width: 3,
+    material: Material.fromType("PolylineGlow", {
+      glowPower: 0.25,
+      color: Color.fromCssColorString("#9de0bd"),
+    }),
+    show: false,
+  });
+  const satFootprintLine = satLines.add({
+    positions: [],
+    width: 1.5,
+    material: Material.fromType("Color", {
+      color: Color.fromCssColorString("#9de0bd").withAlpha(0.55),
+    }),
+    show: false,
+  });
+  const satNadirLine = satLines.add({
+    positions: [],
+    width: 1.2,
+    material: Material.fromType("Color", {
+      color: Color.fromCssColorString("#9de0bd").withAlpha(0.4),
+    }),
+    show: false,
+  });
+  const satMarkers = new Map(
+    CRAFTS.map((craft) => {
+      const color = Color.fromCssColorString(craft.color);
+      const point = satPoints.add({
+        position: Cartesian3.ZERO,
+        pixelSize: 7,
+        color,
+        outlineColor: Color.fromCssColorString("#080c10"),
+        outlineWidth: 2,
+        show: false,
+      });
+      const label = satLabels.add({
+        text: craft.shortName,
+        position: Cartesian3.ZERO,
+        font: '11px "Space Grotesk", sans-serif',
+        fillColor: color,
+        outlineColor: Color.fromCssColorString("#080c10"),
+        outlineWidth: 3,
+        style: LabelStyle.FILL_AND_OUTLINE,
+        horizontalOrigin: HorizontalOrigin.CENTER,
+        pixelOffset: new Cartesian2(0, -14),
+        show: false,
+      });
+      return [craft.id, { craft, point, label }] as const;
+    }),
+  );
+  let lastTrackEpochSeconds = -Infinity;
+  let lastTrackCraftId = "";
+  let lastSatHudNotify = 0;
+  let lastSatTelemetry: SatelliteState | null = null;
+  let satTickTimer: ReturnType<typeof setInterval> | null = null;
+
+  const emitSatHud = (force = false) => {
+    if (!onSatellite) return;
+    const now = performance.now();
+    if (!force && now - lastSatHudNotify < 200) return;
+    lastSatHudNotify = now;
+    onSatellite({
+      enabled: satEnabled,
+      craftId: satCraftId,
+      cupola: cupolaMode,
+      liveElements: satLiveElements,
+      telemetry: lastSatTelemetry,
+    });
+  };
+
+  const exitCupola = (flyBack = false) => {
+    if (!cupolaMode) return;
+    cupolaMode = false;
+    scene.globe.showGroundAtmosphere = false;
+    if (flyBack && lastSatTelemetry) {
+      camera.flyTo({
+        destination: Cartesian3.fromDegrees(
+          lastSatTelemetry.longitude,
+          lastSatTelemetry.latitude,
+          11_500_000,
+        ),
+        orientation: { heading: 0, pitch: -Math.PI / 2, roll: 0 },
+        duration: matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 1.4,
+      });
+    }
+    scene.requestRender();
+    emitSatHud(true);
+  };
+
+  const updateSatellites = (time: JulianDate) => {
+    if (!satEnabled) {
+      satTrackLine.show = false;
+      satFootprintLine.show = false;
+      satNadirLine.show = false;
+      for (const m of satMarkers.values()) {
+        m.point.show = false;
+        m.label.show = false;
+      }
+      return;
+    }
+    const camScaled = scene.globe.ellipsoid.transformPositionToScaledSpace(
+      camera.positionWC,
+    );
+    earthOccluder.cameraPosition = camScaled;
+    let selectedState: SatelliteState | null = null;
+    for (const [id, marker] of satMarkers) {
+      const elements = craftElements.get(id)!;
+      const state = propagateOrbit(elements, time);
+      const isSelected = id === satCraftId;
+      marker.point.position = state.position;
+      marker.point.pixelSize = isSelected ? 10 : 6;
+      marker.label.position = state.position;
+      const visible =
+        !cupolaMode || !isSelected
+          ? earthOccluder.isPointVisible(
+              scene.globe.ellipsoid.transformPositionToScaledSpace(
+                state.position,
+              ),
+            )
+          : false;
+      marker.point.show = visible;
+      marker.label.show = visible;
+      if (isSelected) selectedState = state;
+    }
+    lastSatTelemetry = selectedState;
+    if (selectedState) {
+      const craft = CRAFTS.find((c) => c.id === satCraftId)!;
+      const color = Color.fromCssColorString(craft.color);
+      const timeSeconds = time.dayNumber * 86400 + time.secondsOfDay;
+      if (
+        lastTrackCraftId !== satCraftId ||
+        Math.abs(timeSeconds - lastTrackEpochSeconds) > 15
+      ) {
+        lastTrackCraftId = satCraftId;
+        lastTrackEpochSeconds = timeSeconds;
+        satTrackLine.positions = sampleOrbitArc(
+          craftElements.get(satCraftId)!,
+          time,
+          20,
+          75,
+          1,
+        );
+        satTrackLine.material = Material.fromType("PolylineGlow", {
+          glowPower: 0.25,
+          color,
+        });
+      }
+      satTrackLine.show = !cupolaMode;
+      satFootprintLine.positions = sampleFootprintCircle(
+        selectedState.latitude,
+        selectedState.longitude,
+        selectedState.footprintRadiusKm,
+        64,
+      );
+      satFootprintLine.material = Material.fromType("Color", {
+        color: color.withAlpha(0.5),
+      });
+      satFootprintLine.show = !cupolaMode;
+      satNadirLine.positions = [
+        selectedState.position,
+        Cartesian3.fromDegrees(
+          selectedState.longitude,
+          selectedState.latitude,
+          0,
+        ),
+      ];
+      satNadirLine.material = Material.fromType("Color", {
+        color: color.withAlpha(0.45),
+      });
+      satNadirLine.show = !cupolaMode;
+
+      if (cupolaMode) {
+        // Place camera at orbital altitude looking forward across the curved horizon limb.
+        camera.setView({
+          destination: Cartesian3.fromDegrees(
+            selectedState.longitude,
+            selectedState.latitude,
+            (selectedState.altitudeKm + 35) * 1000,
+          ),
+          orientation: {
+            heading: selectedState.headingRad,
+            pitch: CesiumMath.toRadians(-23),
+            roll: 0,
+          },
+        });
+      }
+    }
+    emitSatHud();
+  };
+
   // preUpdate also fires on idle ticks; only calculate lunar state when drawing.
   scene.preRender.addEventListener((_scene, time) => {
     moonLabel.position = moonPosition(time);
@@ -170,6 +394,7 @@ export async function createGlobe(
         ? nightLightsAlpha(camera.positionCartographic.height)
         : 0;
     }
+    updateSatellites(time);
   });
   const controller = scene.screenSpaceCameraController;
   controller.minimumZoomDistance = 100;
@@ -284,6 +509,10 @@ export async function createGlobe(
       emitClock();
     }
 
+    if (satEnabled && cupolaMode) {
+      scene.requestRender();
+    }
+
     if (!smoothZoom.active) return;
     applyZoom(smoothZoom.sample(now, reducedMotion.matches));
     // Camera.changed handles telemetry just as it does for pan. Avoid doing
@@ -355,6 +584,7 @@ export async function createGlobe(
     if (event.pointerType === "touch") touchPointers.add(event.pointerId);
     stopZoom();
     stopChaseDawn();
+    if (cupolaMode) exitCupola(true);
     // A compass reset suppresses the old gesture's inertia, not the next one.
     controller.inertiaSpin = 0.88;
     controller.inertiaZoom = 0.8;
@@ -413,6 +643,7 @@ export async function createGlobe(
   ) => {
     stopZoom();
     stopChaseDawn();
+    exitCupola(false);
     camera.cancelFlight();
     camera.flyTo({
       destination: Cartesian3.fromDegrees(
@@ -500,7 +731,107 @@ export async function createGlobe(
     emitClock(true);
   };
 
+  const ensureLiveElements = () => {
+    if (satElementsFetched) return;
+    satElementsFetched = true;
+    void Promise.all(
+      CRAFTS.map(async (craft) => {
+        const latest = await fetchLiveElements(craft);
+        if (latest !== craft.fallback) {
+          craftElements.set(craft.id, latest);
+          satLiveElements = true;
+          lastTrackEpochSeconds = -Infinity;
+        }
+      }),
+    ).then(() => {
+      if (satEnabled) {
+        scene.requestRender();
+        emitSatHud(true);
+      }
+    });
+  };
+
+  const syncSatTimer = () => {
+    if (satEnabled && !satTickTimer) {
+      satTickTimer = setInterval(() => {
+        if (satEnabled && !cupolaMode && timeSpeed === 0) {
+          scene.requestRender();
+        }
+      }, 300);
+    } else if (!satEnabled && satTickTimer) {
+      clearInterval(satTickTimer);
+      satTickTimer = null;
+    }
+  };
+
+  const flyToSatellite = (craftId = satCraftId) => {
+    satCraftId = craftId;
+    satEnabled = true;
+    ensureLiveElements();
+    syncSatTimer();
+    exitCupola(false);
+    const state = propagateOrbit(
+      craftElements.get(satCraftId)!,
+      viewer.clock.currentTime,
+    );
+    lastSatTelemetry = state;
+    lastTrackEpochSeconds = -Infinity;
+    fly(state.latitude, state.longitude, 11_500_000, 1.8);
+    scene.requestRender();
+    emitSatHud(true);
+  };
+
+  const setSatellitesEnabled = (enabled: boolean) => {
+    satEnabled = enabled;
+    if (!enabled) {
+      exitCupola(false);
+    } else {
+      ensureLiveElements();
+      lastTrackEpochSeconds = -Infinity;
+    }
+    syncSatTimer();
+    scene.requestRender();
+    emitSatHud(true);
+  };
+
+  const selectSatellite = (craftId: string) => {
+    if (!craftElements.has(craftId)) return;
+    satCraftId = craftId;
+    satEnabled = true;
+    ensureLiveElements();
+    syncSatTimer();
+    lastTrackEpochSeconds = -Infinity;
+    if (!cupolaMode) {
+      const state = propagateOrbit(
+        craftElements.get(satCraftId)!,
+        viewer.clock.currentTime,
+      );
+      lastSatTelemetry = state;
+      fly(state.latitude, state.longitude, 11_500_000, 1.6);
+    }
+    scene.requestRender();
+    emitSatHud(true);
+  };
+
+  const setCupolaMode = (enabled: boolean) => {
+    if (!enabled) {
+      exitCupola(true);
+      return;
+    }
+    stopZoom();
+    stopChaseDawn();
+    camera.cancelFlight();
+    satEnabled = true;
+    ensureLiveElements();
+    syncSatTimer();
+    cupolaMode = true;
+    scene.globe.showGroundAtmosphere = true;
+    scene.requestRender();
+    emitSatHud(true);
+  };
+
   emitClock(true);
+  emitSatHud(true);
 
   return {
     viewer,
@@ -511,6 +842,7 @@ export async function createGlobe(
     north: () => {
       stopZoom();
       stopChaseDawn();
+      exitCupola(false);
       camera.cancelFlight();
       controller.inertiaSpin = 0;
       controller.inertiaZoom = 0;
@@ -570,6 +902,17 @@ export async function createGlobe(
       speed: timeSpeed,
       chaseDawn,
       nightLights: nightLightsEnabled,
+    }),
+    setSatellitesEnabled,
+    selectSatellite,
+    setCupolaMode,
+    flyToSatellite,
+    getSatelliteState: (): SatelliteHudState => ({
+      enabled: satEnabled,
+      craftId: satCraftId,
+      cupola: cupolaMode,
+      liveElements: satLiveElements,
+      telemetry: lastSatTelemetry,
     }),
   };
 }

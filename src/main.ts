@@ -30,11 +30,19 @@ import {
   Sunrise,
   Sparkles,
   RotateCcw,
+  Satellite,
+  Eye,
+  FastForward,
 } from "lucide";
 import { JulianDate } from "cesium";
 import "cesium/Build/Cesium/Widgets/widgets.css";
 import "./style.css";
-import { createGlobe, type ClockState, type Globe } from "./globe";
+import {
+  createGlobe,
+  type ClockState,
+  type Globe,
+  type SatelliteHudState,
+} from "./globe";
 import {
   places,
   parseCoordinates,
@@ -51,6 +59,7 @@ import {
   subsolarPoint,
   utcMinutesOfDay,
 } from "./sunlight";
+import { CRAFTS } from "./satellites";
 
 const icon = (name: string, cls = "") =>
   `<i data-lucide="${name}" class="${cls}"></i>`;
@@ -84,6 +93,9 @@ const icons = () =>
       Sunrise,
       Sparkles,
       RotateCcw,
+      Satellite,
+      Eye,
+      FastForward,
     },
   });
 const $ = <T extends HTMLElement = HTMLElement>(selector: string) =>
@@ -104,6 +116,7 @@ $("#app").innerHTML = `
   <section class="intro" id="intro"><div class="eyebrow"><span></span> ONE PLANET. ENDLESS DISCOVERY.</div><h1>A world worth<br/><span>exploring.</span></h1><p>From the big picture<br/>to the smallest wonders.</p><button id="start" class="text-link">Find your next perspective ${icon("arrow-right")}</button></section>
 
   <div class="view-badge"><span class="status-dot"></span><span id="view-name">EARTH VIEW</span><span class="badge-divider"></span><span id="mode-name">3D EXPLORER</span></div>
+  <div id="cupola-banner" class="mode-banner" hidden><span class="status-dot"></span><span id="cupola-banner-text">ISS · 420 km · 7.66 km/s · CUPOLA</span><button id="exit-cupola-banner" type="button">Exit Cupola</button></div>
 
   <aside class="discovery" id="discovery">
     <div class="discovery-heading"><span class="eyebrow">A LITTLE INSPIRATION</span><div><button id="previous" class="mini-button" aria-label="Previous destination">${icon("chevron-left")}</button><span id="card-counter">01 / 06</span><button id="next" class="mini-button" aria-label="Next destination">${icon("chevron-right")}</button><button id="dismiss-discovery" class="mini-button" aria-label="Dismiss place suggestions" title="Dismiss for this session">${icon("x")}</button></div></div>
@@ -155,8 +168,30 @@ $("#app").innerHTML = `
     <button id="chase-dawn" class="action-button wide" type="button">${icon("sunrise")} <span>Chase the Dawn</span></button>
   </section>
 
+  <section id="satellites-panel" class="panel side-panel" aria-label="Orbital spacecraft tracker" hidden>
+    <div class="panel-heading"><h2>Orbital Pass</h2><button class="mini-button" id="close-satellites" aria-label="Close satellite controls">${icon("x")}</button></div>
+    <button id="sat-enable-toggle" class="toggle-row" type="button" aria-pressed="false">
+      <span class="toggle-icon">${icon("satellite")}</span>
+      <span><strong>Live Orbits</strong><small id="sat-source-note">4 spacecraft · track &amp; footprint</small></span>
+      <span class="toggle-switch" aria-hidden="true"></span>
+    </button>
+    <span class="eyebrow panel-subhead" style="margin-top:14px">SPACECRAFT</span>
+    <div class="craft-list">${CRAFTS.map((c, idx) => `<button class="craft-card${idx === 0 ? " selected" : ""}" data-craft="${c.id}" type="button"><span class="craft-swatch" style="background:${c.color}"></span><span><strong>${c.name}</strong><small>${c.role}</small></span></button>`).join("")}</div>
+    <div class="telemetry-grid">
+      <div><span>ALTITUDE</span><strong id="sat-alt">—</strong></div>
+      <div><span>SPEED</span><strong id="sat-speed">—</strong></div>
+      <div><span>FOOTPRINT</span><strong id="sat-foot">—</strong></div>
+      <div><span>LIGHT</span><strong id="sat-light">—</strong></div>
+    </div>
+    <div class="control-row" style="margin-bottom:0;margin-top:12px">
+      <button id="sat-cupola" class="action-button" style="flex:1" type="button">${icon("eye")} <span>Board Cupola</span></button>
+      <button id="sat-fast" class="action-button" type="button" title="Toggle 20× orbital motion">${icon("fast-forward")} <span>20×</span></button>
+    </div>
+  </section>
+
   <nav class="demo-dock" aria-label="Interactive demonstrations">
     <button id="dock-sunlight" class="dock-button" type="button" aria-expanded="false" aria-controls="sunlight-panel">${icon("sun")}<span>Sunlight</span><span class="dock-dot" aria-hidden="true"></span></button>
+    <button id="dock-satellites" class="dock-button" type="button" aria-expanded="false" aria-controls="satellites-panel">${icon("satellite")}<span>Satellites</span><span class="dock-dot" aria-hidden="true"></span></button>
   </nav>
 
   <div id="toast" class="toast" role="status" hidden></div>
@@ -299,6 +334,7 @@ $("#fullscreen").onclick = async () => {
 const panels: { panelId: string; buttonId: string }[] = [
   { panelId: "layers-panel", buttonId: "layers" },
   { panelId: "sunlight-panel", buttonId: "dock-sunlight" },
+  { panelId: "satellites-panel", buttonId: "dock-satellites" },
 ];
 function setOpenPanel(panelId: string | null) {
   for (const entry of panels) {
@@ -316,6 +352,76 @@ $("#layers").onclick = () => togglePanel("layers-panel");
 $("#close-layers").onclick = () => setOpenPanel(null);
 $("#dock-sunlight").onclick = () => togglePanel("sunlight-panel");
 $("#close-sunlight").onclick = () => setOpenPanel(null);
+$("#dock-satellites").onclick = () => {
+  const opening = $("#satellites-panel").hidden;
+  togglePanel("satellites-panel");
+  if (opening) {
+    ready((g) => {
+      if (!g.getSatelliteState().enabled) g.flyToSatellite();
+    });
+  }
+};
+$("#close-satellites").onclick = () => setOpenPanel(null);
+
+let satFastForward = false;
+let lastCupolaRendered: boolean | null = null;
+function syncSatUI(state: SatelliteHudState) {
+  $("#sat-enable-toggle").classList.toggle("selected", state.enabled);
+  $("#sat-enable-toggle").setAttribute("aria-pressed", String(state.enabled));
+  $("#sat-source-note").textContent = state.liveElements
+    ? "Live CelesTrak GP · track & footprint"
+    : "4 spacecraft · track & footprint";
+  document.querySelectorAll<HTMLButtonElement>("[data-craft]").forEach((btn) => {
+    btn.classList.toggle("selected", btn.dataset.craft === state.craftId);
+  });
+  const t = state.telemetry;
+  $("#sat-alt").textContent = t ? `${Math.round(t.altitudeKm)} km` : "—";
+  $("#sat-speed").textContent = t ? `${t.speedKmS.toFixed(2)} km/s` : "—";
+  $("#sat-foot").textContent = t
+    ? `${Math.round(t.footprintRadiusKm).toLocaleString("en-US")} km`
+    : "—";
+  $("#sat-light").textContent = t ? (t.sunlit ? "Sunlit" : "Eclipse") : "—";
+
+  if (lastCupolaRendered !== state.cupola) {
+    lastCupolaRendered = state.cupola;
+    const btn = $("#sat-cupola");
+    btn.classList.toggle("active", state.cupola);
+    btn.innerHTML = `${icon("eye")} <span>${state.cupola ? "Exit Cupola" : "Board Cupola"}</span>`;
+    icons();
+  }
+  const craft = CRAFTS.find((c) => c.id === state.craftId)!;
+  $("#cupola-banner").hidden = !state.cupola;
+  if (state.cupola && t) {
+    $("#cupola-banner-text").textContent =
+      `${craft.shortName} · ${Math.round(t.altitudeKm)} km · ${t.speedKmS.toFixed(2)} km/s · CUPOLA`;
+  }
+  $("#dock-satellites").classList.toggle("feature-active", state.enabled);
+}
+
+$("#sat-enable-toggle").onclick = () =>
+  ready((g) => {
+    const next = !g.getSatelliteState().enabled;
+    g.setSatellitesEnabled(next);
+    if (next) g.flyToSatellite();
+  });
+document.querySelectorAll<HTMLButtonElement>("[data-craft]").forEach(
+  (button) =>
+    (button.onclick = () =>
+      ready((g) => g.selectSatellite(button.dataset.craft!))),
+);
+$("#sat-cupola").onclick = () =>
+  ready((g) => g.setCupolaMode(!g.getSatelliteState().cupola));
+$("#exit-cupola-banner").onclick = () => ready((g) => g.setCupolaMode(false));
+$("#sat-fast").onclick = () =>
+  ready((g) => {
+    satFastForward = !satFastForward;
+    $("#sat-fast").classList.toggle("active", satFastForward);
+    if (satFastForward) {
+      g.setTimeSpeed(20);
+    } else {
+      g.setTime(null);
+    }
+  });
 
 let solarSpeed = 3600;
 let solarPlaying = false;
@@ -586,6 +692,9 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
     $("#search-results").hidden = true;
     setOpenPanel(null);
+    ready((g) => {
+      if (g.getSatelliteState().cupola) g.setCupolaMode(false);
+    });
     search.blur();
   }
   if ((event.ctrlKey || event.metaKey) && ["+", "=", "-"].includes(event.key)) {
@@ -661,6 +770,7 @@ createGlobe(
   },
   notify,
   syncClockUI,
+  syncSatUI,
 )
   .then((value) => {
     globe = value;

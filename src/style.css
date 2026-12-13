@@ -323,6 +323,37 @@ h1 span {
 .view-badge > span:last-child {
   color: #8e9b9f;
 }
+.mode-banner {
+  position: absolute;
+  top: 138px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 11;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px 6px 13px;
+  border: 1px solid rgba(181, 232, 211, 0.32);
+  border-radius: 999px;
+  background: rgba(14, 22, 27, 0.86);
+  backdrop-filter: blur(18px);
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 10px;
+  letter-spacing: 0.9px;
+  color: #dfece8;
+  white-space: nowrap;
+}
+.mode-banner button {
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(181, 232, 211, 0.16);
+  color: var(--mint);
+  font-size: 10px;
+  font-weight: 500;
+}
+.mode-banner button:hover {
+  background: rgba(181, 232, 211, 0.28);
+}
 .discovery {
   position: absolute;
   left: 42px;
@@ -789,11 +820,11 @@ h1 span {
   position: absolute;
   right: 96px;
   top: 50%;
-  transform: translateY(-42%);
+  transform: translateY(-50%);
   width: 306px;
-  max-height: calc(100dvh - 210px);
+  max-height: calc(100dvh - 180px);
   overflow-y: auto;
-  padding: 20px;
+  padding: 18px;
   z-index: 12;
 }
 .clock-readout {
@@ -996,11 +1027,76 @@ h1 span {
   transform: translateX(13px);
   background: var(--mint);
 }
+.craft-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.craft-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  text-align: left;
+}
+.craft-card:hover {
+  border-color: rgba(181, 232, 211, 0.4);
+}
+.craft-card.selected {
+  border-color: #8abb9e;
+  background: rgba(152, 203, 175, 0.08);
+}
+.craft-swatch {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  box-shadow: 0 0 8px currentColor;
+}
+.craft-card strong {
+  display: block;
+  font-size: 12px;
+  font-weight: 500;
+  color: #e6efee;
+}
+.craft-card small {
+  display: block;
+  font-size: 9px;
+  color: #8c9a9f;
+  margin-top: 2px;
+}
+.telemetry-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: rgba(10, 16, 20, 0.65);
+}
+.telemetry-grid span {
+  display: block;
+  font-size: 7px;
+  letter-spacing: 1.2px;
+  color: #7d8e96;
+}
+.telemetry-grid strong {
+  display: block;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 12px;
+  font-weight: 500;
+  color: #e4eeec;
+  margin-top: 3px;
+}
 .panel-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 23px;
+  margin-bottom: 15px;
 }
 .panel-heading h2 {
   font-size: 17px;
