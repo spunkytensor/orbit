@@ -354,6 +354,81 @@ h1 span {
 .mode-banner button:hover {
   background: rgba(181, 232, 211, 0.28);
 }
+.spectral-divider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 34px;
+  transform: translateX(-50%);
+  z-index: 8;
+  cursor: ew-resize;
+  touch-action: none;
+  user-select: none;
+}
+.spectral-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  background: linear-gradient(
+    180deg,
+    transparent,
+    rgba(181, 232, 211, 0.72) 15%,
+    rgba(181, 232, 211, 0.72) 85%,
+    transparent
+  );
+  box-shadow: 0 0 12px rgba(181, 232, 211, 0.45);
+}
+.spectral-handle {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 1px solid rgba(181, 232, 211, 0.55);
+  background: rgba(14, 22, 27, 0.92);
+  backdrop-filter: blur(12px);
+  color: var(--mint);
+  display: grid;
+  place-items: center;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.6);
+}
+.spectral-handle svg {
+  width: 15px;
+  height: 15px;
+}
+.spectral-tags {
+  position: absolute;
+  top: 142px;
+  left: 50%;
+  pointer-events: none;
+  white-space: nowrap;
+}
+.spectral-tag {
+  position: absolute;
+  top: 0;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: rgba(12, 18, 23, 0.84);
+  backdrop-filter: blur(12px);
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 8px;
+  letter-spacing: 1.1px;
+  color: #c8d6d9;
+}
+.spectral-tag.left {
+  right: 12px;
+}
+.spectral-tag.right {
+  left: 12px;
+  border-color: rgba(181, 232, 211, 0.35);
+  color: var(--mint);
+}
 .discovery {
   position: absolute;
   left: 42px;

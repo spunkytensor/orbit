@@ -16,6 +16,7 @@ import {
   UrlTemplateImageryProvider,
   WebMercatorTilingScheme,
   ImageryLayer,
+  SplitDirection,
   ClockStep,
   JulianDate,
   EllipsoidGeodesic,
@@ -76,6 +77,12 @@ import {
   type AntipodeResult,
   type ScaleShape,
 } from "./compare";
+import {
+  SPECTRAL_LAYERS,
+  createSpectralProvider,
+  recentGibsDates,
+  type SpectralLayerDef,
+} from "./spectral";
 
 /** Signed rotation about the viewing ray that puts geodetic north screen-up. */
 export function northAngle(camera: Camera, center: Cartesian3): number {
@@ -132,6 +139,14 @@ export type CompareHudState = {
   shapeCenter: { latitude: number; longitude: number } | null;
 };
 
+export type SpectralHudState = {
+  layer: SpectralLayerDef | null;
+  dates: string[];
+  dateIndex: number;
+  splitMode: boolean;
+  splitPosition: number;
+};
+
 export async function createGlobe(
   onView: (view: ViewState) => void,
   onError: (message: string) => void,
@@ -139,6 +154,7 @@ export async function createGlobe(
   onSatellite?: (sat: SatelliteHudState) => void,
   onEclipse?: (eclipse: EclipseHudState) => void,
   onCompare?: (compare: CompareHudState) => void,
+  onSpectral?: (spectral: SpectralHudState) => void,
 ) {
   // Orbit uses CesiumJS but does not connect to Cesium ion services.
   CreditDisplay.cesiumCredit = new Credit("", true);
@@ -1006,7 +1022,7 @@ export async function createGlobe(
   const setNightLights = (enabled: boolean) => {
     nightLightsEnabled = enabled;
     if (nightLights) {
-      nightLights.show = enabled;
+      nightLights.show = enabled && (!activeSpectral || spectralSplitMode);
       nightLights.nightAlpha = enabled
         ? nightLightsAlpha(camera.positionCartographic.height)
         : 0;
@@ -1338,10 +1354,108 @@ export async function createGlobe(
     emitCompareHud();
   };
 
+  let spectralLayer: ImageryLayer | undefined;
+  let activeSpectral: SpectralLayerDef | null = null;
+  const spectralDates = recentGibsDates(new Date(), 7, 3);
+  let spectralDateIndex = spectralDates.length - 1;
+  let spectralSplitMode = true;
+  let spectralSplitPosition = 0.5;
+
+  const emitSpectralHud = () => {
+    onSpectral?.({
+      layer: activeSpectral,
+      dates: spectralDates,
+      dateIndex: spectralDateIndex,
+      splitMode: spectralSplitMode,
+      splitPosition: spectralSplitPosition,
+    });
+  };
+
+  const syncSpectralLayer = () => {
+    if (spectralLayer) {
+      viewer.imageryLayers.remove(spectralLayer, true);
+      spectralLayer = undefined;
+    }
+    if (!activeSpectral) {
+      if (nightLights) {
+        nightLights.splitDirection = SplitDirection.NONE;
+        nightLights.show = nightLightsEnabled;
+      }
+      scene.requestRender();
+      emitSpectralHud();
+      return;
+    }
+    const isoDate = spectralDates[spectralDateIndex];
+    const provider = createSpectralProvider(activeSpectral, isoDate);
+    provider.errorEvent.addEventListener(() =>
+      onError(
+        `Some ${activeSpectral?.name ?? "NASA"} tiles are unavailable for ${isoDate}. Try another day.`,
+      ),
+    );
+    spectralLayer = viewer.imageryLayers.addImageryProvider(provider);
+    spectralLayer.alpha = activeSpectral.format === "png" ? 0.92 : 1.0;
+    spectralLayer.splitDirection = spectralSplitMode
+      ? SplitDirection.RIGHT
+      : SplitDirection.NONE;
+    scene.splitPosition = spectralSplitPosition;
+    if (nightLights) {
+      nightLights.splitDirection = spectralSplitMode
+        ? SplitDirection.LEFT
+        : SplitDirection.NONE;
+      nightLights.show = nightLightsEnabled && spectralSplitMode;
+    }
+    scene.requestRender();
+    emitSpectralHud();
+  };
+
+  const setSpectralLayer = (layerId: string | null) => {
+    if (!layerId) {
+      activeSpectral = null;
+      syncSpectralLayer();
+      return;
+    }
+    const found = SPECTRAL_LAYERS.find((l) => l.id === layerId);
+    if (!found) return;
+    activeSpectral = found;
+    syncSpectralLayer();
+  };
+
+  const setSpectralDateIndex = (index: number) => {
+    const clamped = Math.max(0, Math.min(spectralDates.length - 1, index));
+    if (clamped === spectralDateIndex) return;
+    spectralDateIndex = clamped;
+    if (activeSpectral) syncSpectralLayer();
+    else emitSpectralHud();
+  };
+
+  const setSpectralSplitMode = (split: boolean) => {
+    spectralSplitMode = split;
+    if (spectralLayer) {
+      spectralLayer.splitDirection = split
+        ? SplitDirection.RIGHT
+        : SplitDirection.NONE;
+    }
+    if (nightLights) {
+      nightLights.splitDirection =
+        activeSpectral && split ? SplitDirection.LEFT : SplitDirection.NONE;
+      nightLights.show = nightLightsEnabled && (!activeSpectral || split);
+    }
+    scene.requestRender();
+    emitSpectralHud();
+  };
+
+  const setSpectralSplitPosition = (pos: number) => {
+    spectralSplitPosition = CesiumMath.clamp(pos, 0.12, 0.88);
+    scene.splitPosition = spectralSplitPosition;
+    scene.requestRender();
+    emitSpectralHud();
+  };
+
   emitClock(true);
   emitSatHud(true);
   emitEclipseHud(true);
   emitCompareHud();
+  emitSpectralHud();
 
   return {
     viewer,
@@ -1395,6 +1509,7 @@ export async function createGlobe(
         );
         nasa = viewer.imageryLayers.addImageryProvider(imagery);
         if (nightLights) viewer.imageryLayers.raiseToTop(nightLights);
+        if (spectralLayer) viewer.imageryLayers.raiseToTop(spectralLayer);
       }
       if (satellite) satellite.show = layer === "satellite";
       if (nasa) nasa.show = layer === "nasa";
@@ -1449,6 +1564,17 @@ export async function createGlobe(
       shape: activeShape,
       followView: shapeFollowView,
       shapeCenter,
+    }),
+    setSpectralLayer,
+    setSpectralDateIndex,
+    setSpectralSplitMode,
+    setSpectralSplitPosition,
+    getSpectralState: (): SpectralHudState => ({
+      layer: activeSpectral,
+      dates: spectralDates,
+      dateIndex: spectralDateIndex,
+      splitMode: spectralSplitMode,
+      splitPosition: spectralSplitPosition,
     }),
   };
 }
