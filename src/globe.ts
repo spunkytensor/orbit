@@ -68,6 +68,14 @@ import {
   type EclipseShadow,
   type LunarTelemetry,
 } from "./eclipse";
+import {
+  SCALE_SHAPES,
+  computeAntipode,
+  projectGeodesicRing,
+  sampleAntipodeArc,
+  type AntipodeResult,
+  type ScaleShape,
+} from "./compare";
 
 /** Signed rotation about the viewing ray that puts geodetic north screen-up. */
 export function northAngle(camera: Camera, center: Cartesian3): number {
@@ -116,12 +124,21 @@ export type EclipseHudState = {
   lunar: LunarTelemetry;
 };
 
+export type CompareHudState = {
+  antipode: AntipodeResult | null;
+  atAntipode: boolean;
+  shape: ScaleShape | null;
+  followView: boolean;
+  shapeCenter: { latitude: number; longitude: number } | null;
+};
+
 export async function createGlobe(
   onView: (view: ViewState) => void,
   onError: (message: string) => void,
   onClock?: (clock: ClockState) => void,
   onSatellite?: (sat: SatelliteHudState) => void,
   onEclipse?: (eclipse: EclipseHudState) => void,
+  onCompare?: (compare: CompareHudState) => void,
 ) {
   // Orbit uses CesiumJS but does not connect to Cesium ion services.
   CreditDisplay.cesiumCredit = new Credit("", true);
@@ -531,6 +548,135 @@ export async function createGlobe(
     emitEclipseHud();
   };
 
+  // Antipode tunnel & true-scale footprint comparator primitives
+  let activeAntipode: AntipodeResult | null = null;
+  let atAntipode = false;
+  let activeShape: ScaleShape | null = null;
+  let shapeFollowView = true;
+  let shapeCenter: { latitude: number; longitude: number } | null = null;
+  const comparePolygons = scene.primitives.add(
+    new PrimitiveCollection(),
+  ) as PrimitiveCollection;
+  const compareLines = scene.primitives.add(
+    new PolylineCollection(),
+  ) as PolylineCollection;
+  const comparePoints = scene.primitives.add(
+    new PointPrimitiveCollection(),
+  ) as PointPrimitiveCollection;
+  const compareLabels = scene.primitives.add(
+    new LabelCollection(),
+  ) as LabelCollection;
+
+  const antipodeArcLine = compareLines.add({
+    positions: [],
+    width: 3,
+    material: Material.fromType("PolylineGlow", {
+      glowPower: 0.3,
+      color: Color.fromCssColorString("#7dd3fc"),
+    }),
+    show: false,
+  });
+  const originPoint = comparePoints.add({
+    position: Cartesian3.ZERO,
+    pixelSize: 9,
+    color: Color.fromCssColorString("#b5e8d3"),
+    outlineColor: Color.fromCssColorString("#080c10"),
+    outlineWidth: 2,
+    show: false,
+  });
+  const antipodePoint = comparePoints.add({
+    position: Cartesian3.ZERO,
+    pixelSize: 9,
+    color: Color.fromCssColorString("#7dd3fc"),
+    outlineColor: Color.fromCssColorString("#080c10"),
+    outlineWidth: 2,
+    show: false,
+  });
+  const originLabel = compareLabels.add({
+    text: "ORIGIN",
+    position: Cartesian3.ZERO,
+    font: '11px "Space Grotesk", sans-serif',
+    fillColor: Color.fromCssColorString("#b5e8d3"),
+    outlineColor: Color.fromCssColorString("#080c10"),
+    outlineWidth: 3,
+    style: LabelStyle.FILL_AND_OUTLINE,
+    horizontalOrigin: HorizontalOrigin.CENTER,
+    pixelOffset: new Cartesian2(0, -15),
+    show: false,
+  });
+  const antipodeLabel = compareLabels.add({
+    text: "ANTIPODE",
+    position: Cartesian3.ZERO,
+    font: '11px "Space Grotesk", sans-serif',
+    fillColor: Color.fromCssColorString("#7dd3fc"),
+    outlineColor: Color.fromCssColorString("#080c10"),
+    outlineWidth: 3,
+    style: LabelStyle.FILL_AND_OUTLINE,
+    horizontalOrigin: HorizontalOrigin.CENTER,
+    pixelOffset: new Cartesian2(0, -15),
+    show: false,
+  });
+  const shapeOutlines = [
+    compareLines.add({ positions: [], width: 3, show: false }),
+    compareLines.add({ positions: [], width: 2, show: false }),
+  ];
+
+  const emitCompareHud = () => {
+    onCompare?.({
+      antipode: activeAntipode,
+      atAntipode,
+      shape: activeShape,
+      followView: shapeFollowView,
+      shapeCenter,
+    });
+  };
+
+  const renderScaleShape = (lat: number, lon: number) => {
+    comparePolygons.removeAll();
+    shapeOutlines.forEach((line) => (line.show = false));
+    if (!activeShape) return;
+    shapeCenter = { latitude: lat, longitude: lon };
+    const baseColor = Color.fromCssColorString(activeShape.color);
+    const height = activeShape.id === "manhattan" ? 250 : 4000;
+    activeShape.ringsKm.forEach((ringKm, idx) => {
+      const projected = projectGeodesicRing(lat, lon, ringKm, height);
+      if (idx === 0) {
+        comparePolygons.add(
+          makeShadowPolygon(
+            projected.slice(0, -1),
+            height,
+            baseColor.withAlpha(0.16),
+          ),
+        );
+      }
+      const line = shapeOutlines[idx];
+      if (line) {
+        line.positions = projected;
+        line.material = Material.fromType("PolylineGlow", {
+          glowPower: 0.28,
+          color: baseColor,
+        });
+        line.show = true;
+      }
+    });
+  };
+
+  const updateAntipodeOcclusion = () => {
+    if (!activeAntipode) return;
+    earthOccluder.cameraPosition =
+      scene.globe.ellipsoid.transformPositionToScaledSpace(camera.positionWC);
+    const origVis = earthOccluder.isPointVisible(
+      scene.globe.ellipsoid.transformPositionToScaledSpace(originPoint.position),
+    );
+    const antiVis = earthOccluder.isPointVisible(
+      scene.globe.ellipsoid.transformPositionToScaledSpace(antipodePoint.position),
+    );
+    originPoint.show = origVis;
+    originLabel.show = origVis;
+    antipodePoint.show = antiVis;
+    antipodeLabel.show = antiVis;
+  };
+
   // preUpdate also fires on idle ticks; only calculate lunar state when drawing.
   scene.preRender.addEventListener((_scene, time) => {
     moonLabel.position = moonPosition(time);
@@ -546,6 +692,7 @@ export async function createGlobe(
     }
     updateSatellites(time);
     updateEclipse(time);
+    updateAntipodeOcclusion();
   });
   const controller = scene.screenSpaceCameraController;
   controller.minimumZoomDistance = 100;
@@ -611,7 +758,14 @@ export async function createGlobe(
       width,
     };
   }
-  const update = () => onView(getView());
+  const update = () => {
+    const view = getView();
+    onView(view);
+    if (activeShape && shapeFollowView && !cupolaMode) {
+      renderScaleShape(view.latitude, view.longitude);
+      scene.requestRender();
+    }
+  };
   camera.percentageChanged = 0.01;
   camera.changed.addEventListener(update);
   camera.moveEnd.addEventListener(update);
@@ -1089,9 +1243,105 @@ export async function createGlobe(
     emitEclipseHud(true);
   };
 
+  const digAntipode = () => {
+    const view = getView();
+    activeAntipode = computeAntipode(view.latitude, view.longitude);
+    atAntipode = true;
+    const origPos = Cartesian3.fromDegrees(
+      activeAntipode.origin.longitude,
+      activeAntipode.origin.latitude,
+      8000,
+    );
+    const antiPos = Cartesian3.fromDegrees(
+      activeAntipode.antipode.longitude,
+      activeAntipode.antipode.latitude,
+      8000,
+    );
+    originPoint.position = origPos;
+    originLabel.position = origPos;
+    antipodePoint.position = antiPos;
+    antipodeLabel.position = antiPos;
+    antipodeArcLine.positions = sampleAntipodeArc(
+      activeAntipode.origin,
+      activeAntipode.antipode,
+    );
+    antipodeArcLine.show = true;
+    const targetAlt = CesiumMath.clamp(view.altitude, 500_000, 14_000_000);
+    fly(
+      activeAntipode.antipode.latitude,
+      activeAntipode.antipode.longitude,
+      targetAlt,
+      2.4,
+    );
+    scene.requestRender();
+    emitCompareHud();
+  };
+
+  const flipAntipode = () => {
+    if (!activeAntipode) {
+      digAntipode();
+      return;
+    }
+    atAntipode = !atAntipode;
+    const target = atAntipode ? activeAntipode.antipode : activeAntipode.origin;
+    const view = getView();
+    const targetAlt = CesiumMath.clamp(view.altitude, 500_000, 14_000_000);
+    fly(target.latitude, target.longitude, targetAlt, 2.2);
+    scene.requestRender();
+    emitCompareHud();
+  };
+
+  const clearAntipode = () => {
+    activeAntipode = null;
+    atAntipode = false;
+    antipodeArcLine.show = false;
+    originPoint.show = false;
+    originLabel.show = false;
+    antipodePoint.show = false;
+    antipodeLabel.show = false;
+    scene.requestRender();
+    emitCompareHud();
+  };
+
+  const setScaleShape = (shapeId: string | null) => {
+    if (!shapeId) {
+      activeShape = null;
+      shapeCenter = null;
+      comparePolygons.removeAll();
+      shapeOutlines.forEach((line) => (line.show = false));
+      scene.requestRender();
+      emitCompareHud();
+      return;
+    }
+    const shape = SCALE_SHAPES.find((s) => s.id === shapeId);
+    if (!shape) return;
+    activeShape = shape;
+    const view = getView();
+    renderScaleShape(view.latitude, view.longitude);
+    if (
+      view.altitude > shape.idealAltitudeM * 2.5 ||
+      view.altitude < shape.idealAltitudeM * 0.3
+    ) {
+      fly(view.latitude, view.longitude, shape.idealAltitudeM, 1.5);
+    }
+    scene.requestRender();
+    emitCompareHud();
+  };
+
+  const setScaleFollow = (follow: boolean) => {
+    shapeFollowView = follow;
+    if (follow && activeShape) {
+      const view = getView();
+      renderScaleShape(view.latitude, view.longitude);
+      scene.requestRender();
+    }
+    emitCompareHud();
+  };
+
   emitClock(true);
   emitSatHud(true);
   emitEclipseHud(true);
+  emitCompareHud();
 
   return {
     viewer,
@@ -1187,6 +1437,18 @@ export async function createGlobe(
       playing: eclipsePlaying,
       shadow: lastEclipseShadow,
       lunar: computeLunarTelemetry(viewer.clock.currentTime),
+    }),
+    digAntipode,
+    flipAntipode,
+    clearAntipode,
+    setScaleShape,
+    setScaleFollow,
+    getCompareState: (): CompareHudState => ({
+      antipode: activeAntipode,
+      atAntipode,
+      shape: activeShape,
+      followView: shapeFollowView,
+      shapeCenter,
     }),
   };
 }

@@ -34,6 +34,9 @@ import {
   Eye,
   FastForward,
   Moon,
+  ArrowDownUp,
+  Ruler,
+  Pin,
 } from "lucide";
 import { JulianDate } from "cesium";
 import "cesium/Build/Cesium/Widgets/widgets.css";
@@ -41,6 +44,7 @@ import "./style.css";
 import {
   createGlobe,
   type ClockState,
+  type CompareHudState,
   type EclipseHudState,
   type Globe,
   type SatelliteHudState,
@@ -63,6 +67,7 @@ import {
 } from "./sunlight";
 import { CRAFTS } from "./satellites";
 import { ECLIPSE_EVENTS } from "./eclipse";
+import { SCALE_SHAPES } from "./compare";
 
 const icon = (name: string, cls = "") =>
   `<i data-lucide="${name}" class="${cls}"></i>`;
@@ -100,6 +105,9 @@ const icons = () =>
       Eye,
       FastForward,
       Moon,
+      ArrowDownUp,
+      Ruler,
+      Pin,
     },
   });
 const $ = <T extends HTMLElement = HTMLElement>(selector: string) =>
@@ -214,10 +222,30 @@ $("#app").innerHTML = `
     <button id="focus-moon" class="action-button wide" type="button">${icon("moon")} <span>Frame the Moon</span></button>
   </section>
 
+  <section id="compare-panel" class="panel side-panel" aria-label="Antipode tunnel and true-scale comparator" hidden>
+    <div class="panel-heading"><h2>Antipode &amp; Scale</h2><button class="mini-button" id="close-compare" aria-label="Close compare tools">${icon("x")}</button></div>
+    <span class="eyebrow panel-subhead">DIG THROUGH EARTH</span>
+    <div class="control-row" style="margin-bottom:8px">
+      <button id="dig-antipode" class="action-button" style="flex:1" type="button">${icon("arrow-down-up")} <span>Dig to Antipode</span></button>
+      <button id="clear-antipode" class="action-button" type="button" hidden>${icon("rotate-ccw")}</button>
+    </div>
+    <div id="antipode-readout" class="telemetry-grid" style="margin-top:0;margin-bottom:12px" hidden>
+      <div><span>ANTIPODE</span><strong id="anti-coords">—</strong></div>
+      <div><span>CORE CHORD</span><strong id="anti-chord">—</strong></div>
+    </div>
+    <div class="panel-divider"></div>
+    <div class="slider-labels" style="margin-bottom:8px">
+      <span class="eyebrow">TRUE-SCALE FOOTPRINTS</span>
+      <button id="scale-follow" class="pill-chip active" type="button" title="Toggle whether the footprint follows globe panning">${icon("pin")} Follow</button>
+    </div>
+    <div class="craft-list">${SCALE_SHAPES.map((s) => `<button class="craft-card" data-shape="${s.id}" type="button"><span class="craft-swatch" style="background:${s.color}"></span><span><strong>${s.name}</strong><small>${s.spanLabel} · ${s.areaLabel}</small></span></button>`).join("")}</div>
+  </section>
+
   <nav class="demo-dock" aria-label="Interactive demonstrations">
     <button id="dock-sunlight" class="dock-button" type="button" aria-expanded="false" aria-controls="sunlight-panel">${icon("sun")}<span>Sunlight</span><span class="dock-dot" aria-hidden="true"></span></button>
     <button id="dock-satellites" class="dock-button" type="button" aria-expanded="false" aria-controls="satellites-panel">${icon("satellite")}<span>Satellites</span><span class="dock-dot" aria-hidden="true"></span></button>
     <button id="dock-eclipse" class="dock-button" type="button" aria-expanded="false" aria-controls="eclipse-panel">${icon("moon")}<span>Eclipses</span><span class="dock-dot" aria-hidden="true"></span></button>
+    <button id="dock-compare" class="dock-button" type="button" aria-expanded="false" aria-controls="compare-panel">${icon("ruler")}<span>Compare</span><span class="dock-dot" aria-hidden="true"></span></button>
   </nav>
 
   <div id="toast" class="toast" role="status" hidden></div>
@@ -362,6 +390,7 @@ const panels: { panelId: string; buttonId: string }[] = [
   { panelId: "sunlight-panel", buttonId: "dock-sunlight" },
   { panelId: "satellites-panel", buttonId: "dock-satellites" },
   { panelId: "eclipse-panel", buttonId: "dock-eclipse" },
+  { panelId: "compare-panel", buttonId: "dock-compare" },
 ];
 function setOpenPanel(panelId: string | null) {
   for (const entry of panels) {
@@ -399,6 +428,52 @@ $("#dock-eclipse").onclick = () => {
   }
 };
 $("#close-eclipse").onclick = () => setOpenPanel(null);
+$("#dock-compare").onclick = () => togglePanel("compare-panel");
+$("#close-compare").onclick = () => setOpenPanel(null);
+
+function syncCompareUI(state: CompareHudState) {
+  const anti = state.antipode;
+  $("#antipode-readout").hidden = !anti;
+  $("#clear-antipode").hidden = !anti;
+  const digBtn = $("#dig-antipode");
+  digBtn.classList.toggle("active", Boolean(anti));
+  digBtn.innerHTML = `${icon("arrow-down-up")} <span>${anti ? (state.atAntipode ? "Flip to Origin" : "Flip to Antipode") : "Dig to Antipode"}</span>`;
+  if (anti) {
+    $("#anti-coords").textContent =
+      `${Math.abs(anti.antipode.latitude).toFixed(1)}° ${anti.antipode.latitude < 0 ? "S" : "N"}, ${Math.abs(anti.antipode.longitude).toFixed(1)}° ${anti.antipode.longitude < 0 ? "W" : "E"}`;
+    $("#anti-chord").textContent =
+      `${Math.round(anti.chordKm).toLocaleString("en-US")} km · ${anti.gravityFallMinutes}m fall`;
+  }
+  const followBtn = $("#scale-follow");
+  followBtn.classList.toggle("active", state.followView);
+  followBtn.innerHTML = `${icon("pin")} ${state.followView ? "Follow" : "Pinned"}`;
+  document.querySelectorAll<HTMLButtonElement>("[data-shape]").forEach((btn) => {
+    btn.classList.toggle("selected", btn.dataset.shape === state.shape?.id);
+  });
+  $("#dock-compare").classList.toggle(
+    "feature-active",
+    Boolean(anti || state.shape),
+  );
+  icons();
+}
+
+$("#dig-antipode").onclick = () =>
+  ready((g) => {
+    if (g.getCompareState().antipode) g.flipAntipode();
+    else g.digAntipode();
+  });
+$("#clear-antipode").onclick = () => ready((g) => g.clearAntipode());
+$("#scale-follow").onclick = () =>
+  ready((g) => g.setScaleFollow(!g.getCompareState().followView));
+document.querySelectorAll<HTMLButtonElement>("[data-shape]").forEach(
+  (button) =>
+    (button.onclick = () =>
+      ready((g) => {
+        const id = button.dataset.shape!;
+        const current = g.getCompareState().shape?.id;
+        g.setScaleShape(current === id ? null : id);
+      })),
+);
 
 let lastEclipsePlayRendered: boolean | null = null;
 function syncEclipseUI(state: EclipseHudState) {
@@ -858,6 +933,7 @@ createGlobe(
   syncClockUI,
   syncSatUI,
   syncEclipseUI,
+  syncCompareUI,
 )
   .then((value) => {
     globe = value;
