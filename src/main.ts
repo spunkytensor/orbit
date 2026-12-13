@@ -24,10 +24,34 @@ import {
   LocateFixed,
   Keyboard,
   Orbit,
+  Sun,
+  Play,
+  Pause,
+  Sunrise,
+  Sparkles,
+  RotateCcw,
+  Satellite,
+  Eye,
+  FastForward,
+  Moon,
+  ArrowDownUp,
+  Ruler,
+  Pin,
+  ScanEye,
+  ChevronsLeftRight,
 } from "lucide";
+import { JulianDate } from "cesium";
 import "cesium/Build/Cesium/Widgets/widgets.css";
 import "./style.css";
-import { createGlobe, type Globe } from "./globe";
+import {
+  createGlobe,
+  type ClockState,
+  type CompareHudState,
+  type EclipseHudState,
+  type Globe,
+  type SatelliteHudState,
+  type SpectralHudState,
+} from "./globe";
 import {
   places,
   parseCoordinates,
@@ -36,6 +60,18 @@ import {
   formatDistance,
   type Place,
 } from "./places";
+import {
+  SEASON_PRESETS,
+  formatUtcDate,
+  formatUtcTime,
+  setUtcMinutesOfDay,
+  subsolarPoint,
+  utcMinutesOfDay,
+} from "./sunlight";
+import { CRAFTS } from "./satellites";
+import { ECLIPSE_EVENTS } from "./eclipse";
+import { SCALE_SHAPES } from "./compare";
+import { SPECTRAL_LAYERS, formatShortDate } from "./spectral";
 
 const icon = (name: string, cls = "") =>
   `<i data-lucide="${name}" class="${cls}"></i>`;
@@ -63,6 +99,21 @@ const icons = () =>
       LocateFixed,
       Keyboard,
       Orbit,
+      Sun,
+      Play,
+      Pause,
+      Sunrise,
+      Sparkles,
+      RotateCcw,
+      Satellite,
+      Eye,
+      FastForward,
+      Moon,
+      ArrowDownUp,
+      Ruler,
+      Pin,
+      ScanEye,
+      ChevronsLeftRight,
     },
   });
 const $ = <T extends HTMLElement = HTMLElement>(selector: string) =>
@@ -83,6 +134,12 @@ $("#app").innerHTML = `
   <section class="intro" id="intro"><div class="eyebrow"><span></span> ONE PLANET. ENDLESS DISCOVERY.</div><h1>A world worth<br/><span>exploring.</span></h1><p>From the big picture<br/>to the smallest wonders.</p><button id="start" class="text-link">Find your next perspective ${icon("arrow-right")}</button></section>
 
   <div class="view-badge"><span class="status-dot"></span><span id="view-name">EARTH VIEW</span><span class="badge-divider"></span><span id="mode-name">3D EXPLORER</span></div>
+  <div id="cupola-banner" class="mode-banner" hidden><span class="status-dot"></span><span id="cupola-banner-text">ISS · 420 km · 7.66 km/s · CUPOLA</span><button id="exit-cupola-banner" type="button">Exit Cupola</button></div>
+  <div id="spectral-divider" class="spectral-divider" role="slider" tabindex="0" aria-label="Spectral lens split position" aria-valuemin="12" aria-valuemax="88" aria-valuenow="50" hidden>
+    <div class="spectral-line"></div>
+    <div class="spectral-handle">${icon("chevrons-left-right")}</div>
+    <div class="spectral-tags"><span class="spectral-tag left">SATELLITE</span><span id="spectral-right-tag" class="spectral-tag right">LIVE CLOUDS</span></div>
+  </div>
 
   <aside class="discovery" id="discovery">
     <div class="discovery-heading"><span class="eyebrow">A LITTLE INSPIRATION</span><div><button id="previous" class="mini-button" aria-label="Previous destination">${icon("chevron-left")}</button><span id="card-counter">01 / 06</span><button id="next" class="mini-button" aria-label="Next destination">${icon("chevron-right")}</button><button id="dismiss-discovery" class="mini-button" aria-label="Dismiss place suggestions" title="Dismiss for this session">${icon("x")}</button></div></div>
@@ -97,13 +154,129 @@ $("#app").innerHTML = `
     <button id="fullscreen" class="standalone" title="Toggle fullscreen" aria-label="Toggle fullscreen">${icon("maximize")}</button>
   </div>
 
-  <section id="layers-panel" class="panel layers-panel" aria-label="Map layers" hidden>
+  <section id="layers-panel" class="panel side-panel layers-panel" aria-label="Map layers" hidden>
     <div class="panel-heading"><h2>Your perspective</h2><button class="mini-button" id="close-layers" aria-label="Close layers">${icon("x")}</button></div>
     <span class="eyebrow">EARTH IMAGERY</span>
     <button class="layer-option selected" data-layer="satellite" aria-pressed="true"><span class="layer-thumb satellite-thumb"></span><span><strong>Satellite</strong><small>High-resolution · Esri</small></span>${icon("check")}</button>
     <button class="layer-option" data-layer="nasa" aria-pressed="false"><span class="layer-thumb nasa-thumb"></span><span><strong>Blue Marble</strong><small>Global composite · NASA</small></span>${icon("check")}</button>
     <p class="layer-note">NASA is a 500 m/pixel composite. Choose Satellite for detailed close-up views.</p>
   </section>
+
+  <section id="sunlight-panel" class="panel side-panel" aria-label="Solar terminator and night lights" hidden>
+    <div class="panel-heading"><h2>Solar &amp; Night</h2><button class="mini-button" id="close-sunlight" aria-label="Close sunlight controls">${icon("x")}</button></div>
+    <div class="clock-readout">
+      <div><strong id="solar-time">12:00 UTC</strong><small id="solar-date">Dec 13, 2026</small></div>
+      <button id="solar-live" class="pill-chip active" type="button">${icon("rotate-ccw")} Live</button>
+    </div>
+    <div class="slider-block">
+      <div class="slider-labels"><span class="eyebrow">SOLAR TIME (UTC)</span><span id="subsolar-readout" class="mono-meta">0.0° N · 0.0° E</span></div>
+      <input id="solar-slider" type="range" min="0" max="1439" step="1" value="720" aria-label="Solar time of day in UTC minutes" />
+    </div>
+    <div class="control-row">
+      <button id="solar-play" class="action-button" type="button">${icon("play")} <span>Play</span></button>
+      <div class="chip-group" role="group" aria-label="Playback speed">
+        <button class="pill-chip" data-speed="900" type="button">15m/s</button>
+        <button class="pill-chip active" data-speed="3600" type="button">1h/s</button>
+        <button class="pill-chip" data-speed="10800" type="button">3h/s</button>
+      </div>
+    </div>
+    <span class="eyebrow panel-subhead">SEASONS</span>
+    <div class="preset-grid">${SEASON_PRESETS.map((p) => `<button class="preset-chip" data-season="${p.iso}" type="button" title="${p.detail}">${p.shortLabel}</button>`).join("")}</div>
+    <div class="panel-divider"></div>
+    <button id="night-lights-toggle" class="toggle-row selected" type="button" aria-pressed="true">
+      <span class="toggle-icon">${icon("sparkles")}</span>
+      <span><strong>City Lights</strong><small>NASA VIIRS Black Marble on night side</small></span>
+      <span class="toggle-switch" aria-hidden="true"></span>
+    </button>
+    <button id="chase-dawn" class="action-button wide" type="button">${icon("sunrise")} <span>Chase the Dawn</span></button>
+  </section>
+
+  <section id="satellites-panel" class="panel side-panel" aria-label="Orbital spacecraft tracker" hidden>
+    <div class="panel-heading"><h2>Orbital Pass</h2><button class="mini-button" id="close-satellites" aria-label="Close satellite controls">${icon("x")}</button></div>
+    <button id="sat-enable-toggle" class="toggle-row" type="button" aria-pressed="false">
+      <span class="toggle-icon">${icon("satellite")}</span>
+      <span><strong>Live Orbits</strong><small id="sat-source-note">4 spacecraft · track &amp; footprint</small></span>
+      <span class="toggle-switch" aria-hidden="true"></span>
+    </button>
+    <span class="eyebrow panel-subhead" style="margin-top:14px">SPACECRAFT</span>
+    <div class="craft-list">${CRAFTS.map((c, idx) => `<button class="craft-card${idx === 0 ? " selected" : ""}" data-craft="${c.id}" type="button"><span class="craft-swatch" style="background:${c.color}"></span><span><strong>${c.name}</strong><small>${c.role}</small></span></button>`).join("")}</div>
+    <div class="telemetry-grid">
+      <div><span>ALTITUDE</span><strong id="sat-alt">—</strong></div>
+      <div><span>SPEED</span><strong id="sat-speed">—</strong></div>
+      <div><span>FOOTPRINT</span><strong id="sat-foot">—</strong></div>
+      <div><span>LIGHT</span><strong id="sat-light">—</strong></div>
+    </div>
+    <div class="control-row" style="margin-bottom:0;margin-top:12px">
+      <button id="sat-cupola" class="action-button" style="flex:1" type="button">${icon("eye")} <span>Board Cupola</span></button>
+      <button id="sat-fast" class="action-button" type="button" title="Toggle 20× orbital motion">${icon("fast-forward")} <span>20×</span></button>
+    </div>
+  </section>
+
+  <section id="eclipse-panel" class="panel side-panel" aria-label="Solar eclipse simulator and lunar view" hidden>
+    <div class="panel-heading"><h2>Eclipses &amp; Moon</h2><button class="mini-button" id="close-eclipse" aria-label="Close eclipse controls">${icon("x")}</button></div>
+    <span class="eyebrow panel-subhead">TOTAL SOLAR ECLIPSES</span>
+    <div class="craft-list">${ECLIPSE_EVENTS.map((e) => `<button class="craft-card" data-eclipse="${e.id}" type="button"><span class="craft-swatch" style="background:#f5c878"></span><span><strong>${e.dateLabel} · ${e.name}</strong><small>${e.region} · ${e.maxDuration}</small></span></button>`).join("")}</div>
+    <div class="slider-block" style="margin-top:12px">
+      <div class="slider-labels"><span class="eyebrow">UMBRA PASS</span><span id="eclipse-time" class="mono-meta">—</span></div>
+      <input id="eclipse-slider" type="range" min="0" max="1000" step="1" value="500" aria-label="Eclipse timeline scrubber" disabled />
+    </div>
+    <div class="control-row" style="margin-bottom:10px">
+      <button id="eclipse-play" class="action-button" style="flex:1" type="button" disabled>${icon("play")} <span>Play Shadow</span></button>
+      <button id="eclipse-clear" class="action-button" type="button">${icon("rotate-ccw")} <span>Clear</span></button>
+    </div>
+    <div class="telemetry-grid">
+      <div><span>UMBRA RADIUS</span><strong id="eclipse-umbra">—</strong></div>
+      <div><span>LUNAR PHASE</span><strong id="lunar-phase">—</strong></div>
+      <div><span>MOON DISTANCE</span><strong id="lunar-distance">—</strong></div>
+      <div><span>ELONGATION</span><strong id="lunar-elongation">—</strong></div>
+    </div>
+    <button id="focus-moon" class="action-button wide" type="button">${icon("moon")} <span>Frame the Moon</span></button>
+  </section>
+
+  <section id="compare-panel" class="panel side-panel" aria-label="Antipode tunnel and true-scale comparator" hidden>
+    <div class="panel-heading"><h2>Antipode &amp; Scale</h2><button class="mini-button" id="close-compare" aria-label="Close compare tools">${icon("x")}</button></div>
+    <span class="eyebrow panel-subhead">DIG THROUGH EARTH</span>
+    <div class="control-row" style="margin-bottom:8px">
+      <button id="dig-antipode" class="action-button" style="flex:1" type="button">${icon("arrow-down-up")} <span>Dig to Antipode</span></button>
+      <button id="clear-antipode" class="action-button" type="button" hidden>${icon("rotate-ccw")}</button>
+    </div>
+    <div id="antipode-readout" class="telemetry-grid" style="margin-top:0;margin-bottom:12px" hidden>
+      <div><span>ANTIPODE</span><strong id="anti-coords">—</strong></div>
+      <div><span>CORE CHORD</span><strong id="anti-chord">—</strong></div>
+    </div>
+    <div class="panel-divider"></div>
+    <div class="slider-labels" style="margin-bottom:8px">
+      <span class="eyebrow">TRUE-SCALE FOOTPRINTS</span>
+      <button id="scale-follow" class="pill-chip active" type="button" title="Toggle whether the footprint follows globe panning">${icon("pin")} Follow</button>
+    </div>
+    <div class="craft-list">${SCALE_SHAPES.map((s) => `<button class="craft-card" data-shape="${s.id}" type="button"><span class="craft-swatch" style="background:${s.color}"></span><span><strong>${s.name}</strong><small>${s.spanLabel} · ${s.areaLabel}</small></span></button>`).join("")}</div>
+  </section>
+
+  <section id="spectral-panel" class="panel side-panel" aria-label="Living Planet NASA GIBS spectral lens" hidden>
+    <div class="panel-heading"><h2>Living Planet</h2><button class="mini-button" id="close-spectral" aria-label="Close spectral lens">${icon("x")}</button></div>
+    <div class="control-row" style="margin-bottom:12px">
+      <div class="chip-group" role="group" aria-label="Spectral lens view mode">
+        <button id="spectral-mode-split" class="pill-chip active" type="button">Split Curtain</button>
+        <button id="spectral-mode-full" class="pill-chip" type="button">Full Globe</button>
+      </div>
+      <button id="spectral-clear" class="pill-chip" type="button">${icon("rotate-ccw")} Off</button>
+    </div>
+    <span class="eyebrow panel-subhead">NASA GIBS DAILY LAYERS</span>
+    <div class="craft-list">${SPECTRAL_LAYERS.map((l) => `<button class="craft-card" data-spectral="${l.id}" type="button"><span class="craft-swatch" style="background:${l.swatch}"></span><span><strong>${l.name}</strong><small>${l.subtitle}</small></span></button>`).join("")}</div>
+    <div class="slider-block" style="margin-top:12px;margin-bottom:8px">
+      <div class="slider-labels"><span class="eyebrow">7-DAY OBSERVATION</span><span id="spectral-date-label" class="mono-meta">—</span></div>
+      <input id="spectral-date-slider" type="range" min="0" max="6" step="1" value="6" aria-label="NASA GIBS observation date" />
+    </div>
+    <p id="spectral-legend" class="layer-note" style="margin:6px 0 0">Select a NASA GIBS Earth-observation layer to sweep across live satellite imagery.</p>
+  </section>
+
+  <nav class="demo-dock" aria-label="Interactive demonstrations">
+    <button id="dock-sunlight" class="dock-button" type="button" aria-expanded="false" aria-controls="sunlight-panel">${icon("sun")}<span>Sunlight</span><span class="dock-dot" aria-hidden="true"></span></button>
+    <button id="dock-satellites" class="dock-button" type="button" aria-expanded="false" aria-controls="satellites-panel">${icon("satellite")}<span>Satellites</span><span class="dock-dot" aria-hidden="true"></span></button>
+    <button id="dock-eclipse" class="dock-button" type="button" aria-expanded="false" aria-controls="eclipse-panel">${icon("moon")}<span>Eclipses</span><span class="dock-dot" aria-hidden="true"></span></button>
+    <button id="dock-compare" class="dock-button" type="button" aria-expanded="false" aria-controls="compare-panel">${icon("ruler")}<span>Compare</span><span class="dock-dot" aria-hidden="true"></span></button>
+    <button id="dock-spectral" class="dock-button" type="button" aria-expanded="false" aria-controls="spectral-panel">${icon("scan-eye")}<span>Spectral</span><span class="dock-dot" aria-hidden="true"></span></button>
+  </nav>
 
   <div id="toast" class="toast" role="status" hidden></div>
   <div class="interaction-hint">${icon("mouse")} Scroll to zoom <span>·</span>${icon("move")} Drag to explore <button id="help" aria-label="Navigation help">${icon("info")}</button></div>
@@ -242,12 +415,373 @@ $("#fullscreen").onclick = async () => {
     notify("Fullscreen is not available in this browser.");
   }
 };
-function toggleLayers(show: boolean) {
-  $("#layers-panel").hidden = !show;
-  $("#layers").setAttribute("aria-expanded", String(show));
+const panels: { panelId: string; buttonId: string }[] = [
+  { panelId: "layers-panel", buttonId: "layers" },
+  { panelId: "sunlight-panel", buttonId: "dock-sunlight" },
+  { panelId: "satellites-panel", buttonId: "dock-satellites" },
+  { panelId: "eclipse-panel", buttonId: "dock-eclipse" },
+  { panelId: "compare-panel", buttonId: "dock-compare" },
+  { panelId: "spectral-panel", buttonId: "dock-spectral" },
+];
+function setOpenPanel(panelId: string | null) {
+  for (const entry of panels) {
+    const show = entry.panelId === panelId;
+    $(`#${entry.panelId}`).hidden = !show;
+    $(`#${entry.buttonId}`).setAttribute("aria-expanded", String(show));
+    $(`#${entry.buttonId}`).classList.toggle("panel-open", show);
+  }
 }
-$("#layers").onclick = () => toggleLayers($("#layers-panel").hidden !== false);
-$("#close-layers").onclick = () => toggleLayers(false);
+function togglePanel(panelId: string) {
+  const isHidden = $(`#${panelId}`).hidden;
+  setOpenPanel(isHidden ? panelId : null);
+}
+$("#layers").onclick = () => togglePanel("layers-panel");
+$("#close-layers").onclick = () => setOpenPanel(null);
+$("#dock-sunlight").onclick = () => togglePanel("sunlight-panel");
+$("#close-sunlight").onclick = () => setOpenPanel(null);
+$("#dock-satellites").onclick = () => {
+  const opening = $("#satellites-panel").hidden;
+  togglePanel("satellites-panel");
+  if (opening) {
+    ready((g) => {
+      if (!g.getSatelliteState().enabled) g.flyToSatellite();
+    });
+  }
+};
+$("#close-satellites").onclick = () => setOpenPanel(null);
+$("#dock-eclipse").onclick = () => {
+  const opening = $("#eclipse-panel").hidden;
+  togglePanel("eclipse-panel");
+  if (opening) {
+    ready((g) => {
+      if (!g.getEclipseState().activeEvent) g.selectEclipse("2027-aug-02");
+    });
+  }
+};
+$("#close-eclipse").onclick = () => setOpenPanel(null);
+$("#dock-compare").onclick = () => togglePanel("compare-panel");
+$("#close-compare").onclick = () => setOpenPanel(null);
+$("#dock-spectral").onclick = () => {
+  const opening = $("#spectral-panel").hidden;
+  togglePanel("spectral-panel");
+  if (opening) {
+    ready((g) => {
+      if (!g.getSpectralState().layer) g.setSpectralLayer("true-color");
+    });
+  }
+};
+$("#close-spectral").onclick = () => setOpenPanel(null);
+
+const spectralDivider = $("#spectral-divider");
+let draggingSplit = false;
+spectralDivider.addEventListener("pointerdown", (event) => {
+  event.stopPropagation();
+  draggingSplit = true;
+  spectralDivider.setPointerCapture(event.pointerId);
+});
+spectralDivider.addEventListener("pointermove", (event) => {
+  if (!draggingSplit) return;
+  const fraction = event.clientX / window.innerWidth;
+  ready((g) => g.setSpectralSplitPosition(fraction));
+});
+for (const type of ["pointerup", "pointercancel"] as const) {
+  spectralDivider.addEventListener(type, () => {
+    draggingSplit = false;
+  });
+}
+spectralDivider.addEventListener("keydown", (event) => {
+  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+  event.preventDefault();
+  event.stopPropagation();
+  ready((g) => {
+    const delta = event.key === "ArrowRight" ? 0.03 : -0.03;
+    g.setSpectralSplitPosition(g.getSpectralState().splitPosition + delta);
+  });
+});
+
+function syncSpectralUI(state: SpectralHudState) {
+  const active = state.layer;
+  document
+    .querySelectorAll<HTMLButtonElement>("[data-spectral]")
+    .forEach((btn) => {
+      btn.classList.toggle("selected", btn.dataset.spectral === active?.id);
+    });
+  $("#spectral-mode-split").classList.toggle("active", state.splitMode);
+  $("#spectral-mode-full").classList.toggle("active", !state.splitMode);
+  const dateSlider = $<HTMLInputElement>("#spectral-date-slider");
+  dateSlider.max = String(Math.max(0, state.dates.length - 1));
+  dateSlider.value = String(state.dateIndex);
+  const currentIso = state.dates[state.dateIndex] ?? "";
+  $("#spectral-date-label").textContent = currentIso
+    ? formatShortDate(currentIso)
+    : "—";
+  $("#spectral-legend").textContent = active
+    ? `${active.legend} (${currentIso})`
+    : "Select a NASA GIBS Earth-observation layer to sweep across live satellite imagery.";
+
+  const showDivider = Boolean(active && state.splitMode);
+  spectralDivider.hidden = !showDivider;
+  if (showDivider && active) {
+    const pct = state.splitPosition * 100;
+    spectralDivider.style.left = `${pct}%`;
+    spectralDivider.setAttribute("aria-valuenow", String(Math.round(pct)));
+    $("#spectral-right-tag").textContent =
+      `${active.shortName} · ${formatShortDate(currentIso).toUpperCase()}`;
+  }
+  $("#dock-spectral").classList.toggle("feature-active", Boolean(active));
+}
+
+document.querySelectorAll<HTMLButtonElement>("[data-spectral]").forEach(
+  (button) =>
+    (button.onclick = () =>
+      ready((g) => g.setSpectralLayer(button.dataset.spectral!))),
+);
+$("#spectral-mode-split").onclick = () =>
+  ready((g) => g.setSpectralSplitMode(true));
+$("#spectral-mode-full").onclick = () =>
+  ready((g) => g.setSpectralSplitMode(false));
+$("#spectral-clear").onclick = () => ready((g) => g.setSpectralLayer(null));
+$<HTMLInputElement>("#spectral-date-slider").oninput = (event) => {
+  const index = Number((event.target as HTMLInputElement).value);
+  ready((g) => g.setSpectralDateIndex(index));
+};
+
+function syncCompareUI(state: CompareHudState) {
+  const anti = state.antipode;
+  $("#antipode-readout").hidden = !anti;
+  $("#clear-antipode").hidden = !anti;
+  const digBtn = $("#dig-antipode");
+  digBtn.classList.toggle("active", Boolean(anti));
+  digBtn.innerHTML = `${icon("arrow-down-up")} <span>${anti ? (state.atAntipode ? "Flip to Origin" : "Flip to Antipode") : "Dig to Antipode"}</span>`;
+  if (anti) {
+    $("#anti-coords").textContent =
+      `${Math.abs(anti.antipode.latitude).toFixed(1)}° ${anti.antipode.latitude < 0 ? "S" : "N"}, ${Math.abs(anti.antipode.longitude).toFixed(1)}° ${anti.antipode.longitude < 0 ? "W" : "E"}`;
+    $("#anti-chord").textContent =
+      `${Math.round(anti.chordKm).toLocaleString("en-US")} km · ${anti.gravityFallMinutes}m fall`;
+  }
+  const followBtn = $("#scale-follow");
+  followBtn.classList.toggle("active", state.followView);
+  followBtn.innerHTML = `${icon("pin")} ${state.followView ? "Follow" : "Pinned"}`;
+  document.querySelectorAll<HTMLButtonElement>("[data-shape]").forEach((btn) => {
+    btn.classList.toggle("selected", btn.dataset.shape === state.shape?.id);
+  });
+  $("#dock-compare").classList.toggle(
+    "feature-active",
+    Boolean(anti || state.shape),
+  );
+  icons();
+}
+
+$("#dig-antipode").onclick = () =>
+  ready((g) => {
+    if (g.getCompareState().antipode) g.flipAntipode();
+    else g.digAntipode();
+  });
+$("#clear-antipode").onclick = () => ready((g) => g.clearAntipode());
+$("#scale-follow").onclick = () =>
+  ready((g) => g.setScaleFollow(!g.getCompareState().followView));
+document.querySelectorAll<HTMLButtonElement>("[data-shape]").forEach(
+  (button) =>
+    (button.onclick = () =>
+      ready((g) => {
+        const id = button.dataset.shape!;
+        const current = g.getCompareState().shape?.id;
+        g.setScaleShape(current === id ? null : id);
+      })),
+);
+
+let lastEclipsePlayRendered: boolean | null = null;
+function syncEclipseUI(state: EclipseHudState) {
+  const active = state.activeEvent;
+  document
+    .querySelectorAll<HTMLButtonElement>("[data-eclipse]")
+    .forEach((btn) => {
+      btn.classList.toggle("selected", btn.dataset.eclipse === active?.id);
+    });
+  const slider = $<HTMLInputElement>("#eclipse-slider");
+  slider.disabled = !active;
+  if (active && document.activeElement !== slider) {
+    slider.value = String(Math.round(state.progress * 1000));
+  }
+  const playBtn = $<HTMLButtonElement>("#eclipse-play");
+  playBtn.disabled = !active;
+  if (lastEclipsePlayRendered !== state.playing) {
+    lastEclipsePlayRendered = state.playing;
+    playBtn.classList.toggle("active", state.playing);
+    playBtn.innerHTML = `${icon(state.playing ? "pause" : "play")} <span>${state.playing ? "Pause Shadow" : "Play Shadow"}</span>`;
+    icons();
+  }
+  $("#eclipse-time").textContent = active && globe ? formatUtcTime(globe.getTime()) : "—";
+  $("#eclipse-umbra").textContent = state.shadow
+    ? `${Math.round(state.shadow.umbraRadiusKm)} km`
+    : active
+      ? "Off limb"
+      : "—";
+  $("#lunar-phase").textContent =
+    `${state.lunar.phaseName} (${Math.round(state.lunar.illuminationPct)}%)`;
+  $("#lunar-distance").textContent =
+    `${Math.round(state.lunar.distanceKm).toLocaleString("en-US")} km`;
+  $("#lunar-elongation").textContent = `${state.lunar.elongationDeg.toFixed(1)}°`;
+  $("#dock-eclipse").classList.toggle("feature-active", Boolean(active));
+}
+
+document.querySelectorAll<HTMLButtonElement>("[data-eclipse]").forEach(
+  (button) =>
+    (button.onclick = () =>
+      ready((g) => g.selectEclipse(button.dataset.eclipse!))),
+);
+$<HTMLInputElement>("#eclipse-slider").oninput = (event) => {
+  const fraction = Number((event.target as HTMLInputElement).value) / 1000;
+  ready((g) => g.setEclipseProgress(fraction));
+};
+$("#eclipse-play").onclick = () =>
+  ready((g) => g.setEclipsePlaying(!g.getEclipseState().playing));
+$("#eclipse-clear").onclick = () => ready((g) => g.clearEclipse());
+$("#focus-moon").onclick = () => ready((g) => g.focusMoon());
+
+let satFastForward = false;
+let lastCupolaRendered: boolean | null = null;
+function syncSatUI(state: SatelliteHudState) {
+  $("#sat-enable-toggle").classList.toggle("selected", state.enabled);
+  $("#sat-enable-toggle").setAttribute("aria-pressed", String(state.enabled));
+  $("#sat-source-note").textContent = state.liveElements
+    ? "Live CelesTrak GP · track & footprint"
+    : "4 spacecraft · track & footprint";
+  document.querySelectorAll<HTMLButtonElement>("[data-craft]").forEach((btn) => {
+    btn.classList.toggle("selected", btn.dataset.craft === state.craftId);
+  });
+  const t = state.telemetry;
+  $("#sat-alt").textContent = t ? `${Math.round(t.altitudeKm)} km` : "—";
+  $("#sat-speed").textContent = t ? `${t.speedKmS.toFixed(2)} km/s` : "—";
+  $("#sat-foot").textContent = t
+    ? `${Math.round(t.footprintRadiusKm).toLocaleString("en-US")} km`
+    : "—";
+  $("#sat-light").textContent = t ? (t.sunlit ? "Sunlit" : "Eclipse") : "—";
+
+  if (lastCupolaRendered !== state.cupola) {
+    lastCupolaRendered = state.cupola;
+    const btn = $("#sat-cupola");
+    btn.classList.toggle("active", state.cupola);
+    btn.innerHTML = `${icon("eye")} <span>${state.cupola ? "Exit Cupola" : "Board Cupola"}</span>`;
+    icons();
+  }
+  const craft = CRAFTS.find((c) => c.id === state.craftId)!;
+  $("#cupola-banner").hidden = !state.cupola;
+  if (state.cupola && t) {
+    $("#cupola-banner-text").textContent =
+      `${craft.shortName} · ${Math.round(t.altitudeKm)} km · ${t.speedKmS.toFixed(2)} km/s · CUPOLA`;
+  }
+  $("#dock-satellites").classList.toggle("feature-active", state.enabled);
+}
+
+$("#sat-enable-toggle").onclick = () =>
+  ready((g) => {
+    const next = !g.getSatelliteState().enabled;
+    g.setSatellitesEnabled(next);
+    if (next) g.flyToSatellite();
+  });
+document.querySelectorAll<HTMLButtonElement>("[data-craft]").forEach(
+  (button) =>
+    (button.onclick = () =>
+      ready((g) => g.selectSatellite(button.dataset.craft!))),
+);
+$("#sat-cupola").onclick = () =>
+  ready((g) => g.setCupolaMode(!g.getSatelliteState().cupola));
+$("#exit-cupola-banner").onclick = () => ready((g) => g.setCupolaMode(false));
+$("#sat-fast").onclick = () =>
+  ready((g) => {
+    satFastForward = !satFastForward;
+    $("#sat-fast").classList.toggle("active", satFastForward);
+    if (satFastForward) {
+      g.setTimeSpeed(20);
+    } else {
+      g.setTime(null);
+    }
+  });
+
+let solarSpeed = 3600;
+let solarPlaying = false;
+let lastPlayRendered: boolean | null = null;
+let lastDawnRendered: boolean | null = null;
+function syncClockUI(state: ClockState) {
+  solarPlaying = state.speed !== 0 && !state.live;
+  $("#solar-time").textContent = formatUtcTime(state.time);
+  $("#solar-date").textContent = formatUtcDate(state.time);
+  const slider = $<HTMLInputElement>("#solar-slider");
+  if (document.activeElement !== slider) {
+    slider.value = String(utcMinutesOfDay(state.time));
+  }
+  const sun = subsolarPoint(state.time);
+  $("#subsolar-readout").textContent =
+    `${Math.abs(sun.latitude).toFixed(1)}° ${sun.latitude < 0 ? "S" : "N"} · ${Math.abs(sun.longitude).toFixed(1)}° ${sun.longitude < 0 ? "W" : "E"}`;
+  $("#solar-live").classList.toggle("active", state.live);
+  let needsIcons = false;
+  if (lastPlayRendered !== solarPlaying) {
+    lastPlayRendered = solarPlaying;
+    const playBtn = $("#solar-play");
+    playBtn.classList.toggle("active", solarPlaying);
+    playBtn.innerHTML = `${icon(solarPlaying ? "pause" : "play")} <span>${solarPlaying ? "Pause" : "Play"}</span>`;
+    needsIcons = true;
+  }
+  $("#night-lights-toggle").classList.toggle("selected", state.nightLights);
+  $("#night-lights-toggle").setAttribute("aria-pressed", String(state.nightLights));
+  if (lastDawnRendered !== state.chaseDawn) {
+    lastDawnRendered = state.chaseDawn;
+    const dawnBtn = $("#chase-dawn");
+    dawnBtn.classList.toggle("active", state.chaseDawn);
+    dawnBtn.innerHTML = `${icon("sunrise")} <span>${state.chaseDawn ? "Chasing the Dawn" : "Chase the Dawn"}</span>`;
+    needsIcons = true;
+  }
+  $("#dock-sunlight").classList.toggle(
+    "feature-active",
+    !state.live || state.chaseDawn,
+  );
+  if (needsIcons) icons();
+}
+
+$<HTMLInputElement>("#solar-slider").oninput = (event) => {
+  const minutes = Number((event.target as HTMLInputElement).value);
+  ready((g) => {
+    g.setTimeSpeed(0);
+    g.setChaseDawn(false);
+    g.setTime(setUtcMinutesOfDay(g.getTime(), minutes));
+  });
+};
+$("#solar-play").onclick = () =>
+  ready((g) => {
+    if (solarPlaying) {
+      g.setTimeSpeed(0);
+      g.setChaseDawn(false);
+    } else {
+      g.setTimeSpeed(solarSpeed);
+    }
+  });
+$("#solar-live").onclick = () => ready((g) => g.setTime(null));
+document.querySelectorAll<HTMLButtonElement>("[data-speed]").forEach(
+  (button) =>
+    (button.onclick = () => {
+      solarSpeed = Number(button.dataset.speed);
+      document
+        .querySelectorAll("[data-speed]")
+        .forEach((el) => el.classList.toggle("active", el === button));
+      ready((g) => {
+        if (solarPlaying) g.setTimeSpeed(solarSpeed);
+      });
+    }),
+);
+document.querySelectorAll<HTMLButtonElement>("[data-season]").forEach(
+  (button) =>
+    (button.onclick = () =>
+      ready((g) => {
+        g.setTimeSpeed(0);
+        g.setChaseDawn(false);
+        g.setTime(JulianDate.fromIso8601(button.dataset.season!));
+      })),
+);
+$("#night-lights-toggle").onclick = () =>
+  ready((g) => g.setNightLights(!g.getClockState().nightLights));
+$("#chase-dawn").onclick = () =>
+  ready((g) => g.setChaseDawn(!g.getClockState().chaseDawn));
 document.querySelectorAll<HTMLButtonElement>("[data-layer]").forEach(
   (button) =>
     (button.onclick = () =>
@@ -274,7 +808,7 @@ $("#dialog").onclick = (e) => {
 };
 const showSources = () =>
   showDialog(
-    `<h2>One Earth.<br/><em>Many perspectives.</em></h2><p>Orbit brings our planet a little closer. A WebGL-powered globe, real satellite imagery, and the freedom to follow your curiosity.</p><div class="source-item"><strong>Satellite imagery</strong><p>Esri World Imagery, Vantor, Earthstar Geographics, and the GIS User Community. Resolution and capture dates vary by location. This is a composite, not a live feed.</p><a href="https://www.arcgis.com/home/item.html?id=10df2279f9684e4a9f6a7f08febac2a9" target="_blank" rel="noreferrer">Imagery & terms ${icon("arrow-up-right")}</a></div><div class="source-item"><strong>Open global imagery</strong><p>NASA GIBS / ESDIS Blue Marble (500 m/pixel), with Natural Earth II as a local fallback. NASA is open access; Esri’s publicly accessible service is subject to its own usage terms.</p><a href="https://www.earthdata.nasa.gov/engage/open-data-services-software/earthdata-developer-portal/gibs-api" target="_blank" rel="noreferrer">NASA data sources ${icon("arrow-up-right")}</a></div><div class="source-item"><strong>Astronomically grounded</strong><p>Cesium’s Tycho-2 sky map uses TEME orientation at the session time. Earth uses the WGS84 ellipsoid. Terrain elevation and 3D buildings are not included. Destination photographs: Unsplash.</p></div><div class="dialog-sponsor"><img src="/spunky-tensor-logo.png" alt="" draggable="false"/><span>Brought to you by Spunky Tensor</span></div>`,
+    `<h2>One Earth.<br/><em>Many perspectives.</em></h2><p>Orbit brings our planet a little closer. A WebGL-powered globe, real satellite imagery, and the freedom to follow your curiosity.</p><div class="source-item"><strong>Satellite imagery</strong><p>Esri World Imagery, Vantor, Earthstar Geographics, and the GIS User Community. Resolution and capture dates vary by location. This is a composite, not a live feed.</p><a href="https://www.arcgis.com/home/item.html?id=10df2279f9684e4a9f6a7f08febac2a9" target="_blank" rel="noreferrer">Imagery & terms ${icon("arrow-up-right")}</a></div><div class="source-item"><strong>Open global &amp; daily imagery</strong><p>NASA GIBS / ESDIS Blue Marble, VIIRS Black Marble night lights, NOAA-20 daily reflectance, GHRSST sea surface temperature, MODIS chlorophyll, and GPM IMERG rainfall, with Natural Earth II as a local fallback.</p><a href="https://www.earthdata.nasa.gov/engage/open-data-services-software/earthdata-developer-portal/gibs-api" target="_blank" rel="noreferrer">NASA data sources ${icon("arrow-up-right")}</a></div><div class="source-item"><strong>Astronomical &amp; orbital data</strong><p>Cesium’s Tycho-2 sky map, analytical Sun/Moon ephemeris, and WGS84 ellipsoid power solar lighting, eclipse shadow cones, and geodesic footprints. Live spacecraft tracks refresh public NORAD GP elements from CelesTrak with bundled offline fallbacks. Destination photographs: Unsplash.</p></div><div class="dialog-sponsor"><img src="/spunky-tensor-logo.png" alt="" draggable="false"/><span>Brought to you by Spunky Tensor</span></div>`,
   );
 $("#about").onclick = showSources;
 $("#sources").onclick = showSources;
@@ -433,7 +967,10 @@ for (const type of ["gesturestart", "gesturechange", "gestureend"]) {
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
     $("#search-results").hidden = true;
-    toggleLayers(false);
+    setOpenPanel(null);
+    ready((g) => {
+      if (g.getSatelliteState().cupola) g.setCupolaMode(false);
+    });
     search.blur();
   }
   if ((event.ctrlKey || event.metaKey) && ["+", "=", "-"].includes(event.key)) {
@@ -508,6 +1045,11 @@ createGlobe(
     $("#north svg").style.transform = `rotate(${-view.heading}deg)`;
   },
   notify,
+  syncClockUI,
+  syncSatUI,
+  syncEclipseUI,
+  syncCompareUI,
+  syncSpectralUI,
 )
   .then((value) => {
     globe = value;
