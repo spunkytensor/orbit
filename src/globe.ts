@@ -17,6 +17,7 @@ import {
   WebMercatorTilingScheme,
   ImageryLayer,
   ClockStep,
+  JulianDate,
   EllipsoidGeodesic,
   PerspectiveFrustum,
   CameraEventType,
@@ -33,6 +34,12 @@ import {
 } from "cesium";
 import { SmoothZoom, wheelZoomFactor, pinchZoomFactor } from "./zoom";
 import { createMoonFill, moonPosition } from "./moon";
+import {
+  createBlackMarbleProvider,
+  dawnLongitude,
+  nightLightsAlpha,
+  subsolarPoint,
+} from "./sunlight";
 
 /** Signed rotation about the viewing ray that puts geodetic north screen-up. */
 export function northAngle(camera: Camera, center: Cartesian3): number {
@@ -57,9 +64,18 @@ export type ViewState = {
 };
 export const HOME = { latitude: 22, longitude: 22, altitude: 19000000 };
 
+export type ClockState = {
+  time: JulianDate;
+  live: boolean;
+  speed: number;
+  chaseDawn: boolean;
+  nightLights: boolean;
+};
+
 export async function createGlobe(
   onView: (view: ViewState) => void,
   onError: (message: string) => void,
+  onClock?: (clock: ClockState) => void,
 ) {
   // Orbit uses CesiumJS but does not connect to Cesium ion services.
   CreditDisplay.cesiumCredit = new Credit("", true);
@@ -94,10 +110,39 @@ export async function createGlobe(
   scene.globe.tileCacheSize = 350;
   scene.globe.preloadAncestors = true;
   scene.globe.enableLighting = true;
+  scene.globe.lightingFadeOutDistance = 300_000;
+  scene.globe.lightingFadeInDistance = 1_500_000;
   scene.skyBox!.show = true;
   scene.globe.showGroundAtmosphere = false;
   scene.fog.enabled = false;
   scene.postProcessStages.fxaa.enabled = true;
+  let nightLights: ImageryLayer | undefined;
+  let nightLightsEnabled = true;
+  let liveTime = true;
+  let timeSpeed = 0;
+  let chaseDawn = false;
+  let chaseLatitude = 20;
+  let chaseAltitude = 17_500_000;
+  let lastSimTick = performance.now();
+  let lastClockNotify = 0;
+  const emitClock = (force = false) => {
+    if (!onClock) return;
+    const now = performance.now();
+    if (!force && now - lastClockNotify < 100) return;
+    lastClockNotify = now;
+    onClock({
+      time: JulianDate.clone(viewer.clock.currentTime),
+      live: liveTime,
+      speed: timeSpeed,
+      chaseDawn,
+      nightLights: nightLightsEnabled,
+    });
+  };
+  const stopChaseDawn = () => {
+    if (!chaseDawn) return;
+    chaseDawn = false;
+    emitClock(true);
+  };
   const moonFill = scene.primitives.add(createMoonFill());
   const moonLabels = scene.primitives.add(new LabelCollection()) as LabelCollection;
   const moonLabel = moonLabels.add({
@@ -120,6 +165,11 @@ export async function createGlobe(
     moonLabel.show = earthOccluder.isPointVisible(
       scene.globe.ellipsoid.transformPositionToScaledSpace(moonLabel.position),
     );
+    if (nightLights) {
+      nightLights.nightAlpha = nightLightsEnabled
+        ? nightLightsAlpha(camera.positionCartographic.height)
+        : 0;
+    }
   });
   const controller = scene.screenSpaceCameraController;
   controller.minimumZoomDistance = 100;
@@ -209,8 +259,33 @@ export async function createGlobe(
   // Run before Cesium decides whether to draw this frame, not in a second RAF
   // loop. Idle scenes still sleep; every active zoom step is explicitly drawn.
   scene.preUpdate.addEventListener(() => {
+    const now = performance.now();
+    const dt = Math.max(0, Math.min((now - lastSimTick) / 1000, 0.1));
+    lastSimTick = now;
+
+    if (timeSpeed !== 0 && !liveTime) {
+      viewer.clock.currentTime = JulianDate.addSeconds(
+        viewer.clock.currentTime,
+        dt * timeSpeed,
+        new JulianDate(),
+      );
+      if (chaseDawn) {
+        const sun = subsolarPoint(viewer.clock.currentTime);
+        camera.setView({
+          destination: Cartesian3.fromDegrees(
+            dawnLongitude(sun.longitude),
+            chaseLatitude,
+            chaseAltitude,
+          ),
+          orientation: { heading: 0, pitch: -Math.PI / 2, roll: 0 },
+        });
+      }
+      scene.requestRender();
+      emitClock();
+    }
+
     if (!smoothZoom.active) return;
-    applyZoom(smoothZoom.sample(performance.now(), reducedMotion.matches));
+    applyZoom(smoothZoom.sample(now, reducedMotion.matches));
     // Camera.changed handles telemetry just as it does for pan. Avoid doing
     // duplicate ellipsoid intersections and DOM updates on every zoom frame.
     if (!smoothZoom.active) update();
@@ -279,6 +354,7 @@ export async function createGlobe(
   scene.canvas.addEventListener("pointerdown", (event) => {
     if (event.pointerType === "touch") touchPointers.add(event.pointerId);
     stopZoom();
+    stopChaseDawn();
     // A compass reset suppresses the old gesture's inertia, not the next one.
     controller.inertiaSpin = 0.88;
     controller.inertiaZoom = 0.8;
@@ -316,6 +392,17 @@ export async function createGlobe(
       "Satellite imagery is unavailable. Showing the offline world map; try NASA in Layers.",
     );
   }
+  try {
+    const blackMarble = createBlackMarbleProvider();
+    nightLights = viewer.imageryLayers.addImageryProvider(blackMarble);
+    nightLights.dayAlpha = 0.0;
+    nightLights.nightAlpha = nightLightsAlpha(camera.positionCartographic.height);
+    nightLights.brightness = 3.2;
+    nightLights.contrast = 1.12;
+    nightLights.show = nightLightsEnabled;
+  } catch {
+    nightLightsEnabled = false;
+  }
   scene.requestRender();
 
   const fly = (
@@ -325,6 +412,7 @@ export async function createGlobe(
     duration = 2.3,
   ) => {
     stopZoom();
+    stopChaseDawn();
     camera.cancelFlight();
     camera.flyTo({
       destination: Cartesian3.fromDegrees(
@@ -339,6 +427,81 @@ export async function createGlobe(
     });
   };
 
+  const setTime = (time: JulianDate | null) => {
+    if (time === null) {
+      liveTime = true;
+      timeSpeed = 0;
+      chaseDawn = false;
+      viewer.clock.clockStep = ClockStep.SYSTEM_CLOCK;
+      viewer.clock.currentTime = JulianDate.now();
+    } else {
+      liveTime = false;
+      viewer.clock.clockStep = ClockStep.TICK_DEPENDENT;
+      viewer.clock.shouldAnimate = false;
+      viewer.clock.currentTime = JulianDate.clone(time);
+      lastSimTick = performance.now();
+    }
+    scene.requestRender();
+    emitClock(true);
+  };
+
+  const setTimeSpeed = (secondsPerRealSecond: number) => {
+    timeSpeed = secondsPerRealSecond;
+    if (timeSpeed !== 0 && liveTime) {
+      liveTime = false;
+      viewer.clock.clockStep = ClockStep.TICK_DEPENDENT;
+      viewer.clock.shouldAnimate = false;
+    }
+    lastSimTick = performance.now();
+    scene.requestRender();
+    emitClock(true);
+  };
+
+  const setNightLights = (enabled: boolean) => {
+    nightLightsEnabled = enabled;
+    if (nightLights) {
+      nightLights.show = enabled;
+      nightLights.nightAlpha = enabled
+        ? nightLightsAlpha(camera.positionCartographic.height)
+        : 0;
+    }
+    scene.requestRender();
+    emitClock(true);
+  };
+
+  const setChaseDawn = (enabled: boolean) => {
+    if (!enabled) {
+      stopChaseDawn();
+      return;
+    }
+    stopZoom();
+    camera.cancelFlight();
+    if (liveTime) {
+      liveTime = false;
+      viewer.clock.clockStep = ClockStep.TICK_DEPENDENT;
+      viewer.clock.shouldAnimate = false;
+    }
+    if (timeSpeed === 0) timeSpeed = 3600;
+    const view = getView();
+    chaseLatitude = CesiumMath.clamp(view.latitude, -45, 45);
+    chaseAltitude = CesiumMath.clamp(view.altitude, 10_000_000, 22_000_000);
+    chaseDawn = true;
+    lastSimTick = performance.now();
+    const sun = subsolarPoint(viewer.clock.currentTime);
+    camera.setView({
+      destination: Cartesian3.fromDegrees(
+        dawnLongitude(sun.longitude),
+        chaseLatitude,
+        chaseAltitude,
+      ),
+      orientation: { heading: 0, pitch: -Math.PI / 2, roll: 0 },
+    });
+    scene.requestRender();
+    emitClock(true);
+  };
+
+  emitClock(true);
+
   return {
     viewer,
     getView,
@@ -347,6 +510,7 @@ export async function createGlobe(
     zoom,
     north: () => {
       stopZoom();
+      stopChaseDawn();
       camera.cancelFlight();
       controller.inertiaSpin = 0;
       controller.inertiaZoom = 0;
@@ -388,12 +552,25 @@ export async function createGlobe(
           ),
         );
         nasa = viewer.imageryLayers.addImageryProvider(imagery);
+        if (nightLights) viewer.imageryLayers.raiseToTop(nightLights);
       }
       if (satellite) satellite.show = layer === "satellite";
       if (nasa) nasa.show = layer === "nasa";
       scene.requestRender();
       return true;
     },
+    getTime: () => JulianDate.clone(viewer.clock.currentTime),
+    setTime,
+    setTimeSpeed,
+    setNightLights,
+    setChaseDawn,
+    getClockState: (): ClockState => ({
+      time: JulianDate.clone(viewer.clock.currentTime),
+      live: liveTime,
+      speed: timeSpeed,
+      chaseDawn,
+      nightLights: nightLightsEnabled,
+    }),
   };
 }
 

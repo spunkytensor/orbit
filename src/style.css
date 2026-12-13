@@ -546,7 +546,7 @@ h1 span {
 }
 .interaction-hint {
   position: absolute;
-  bottom: 87px;
+  bottom: 136px;
   left: 50%;
   transform: translateX(-50%);
   display: flex;
@@ -555,6 +555,61 @@ h1 span {
   font-size: 9px;
   color: #86939c;
   white-space: nowrap;
+}
+.demo-dock {
+  position: absolute;
+  bottom: 86px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 11;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: rgba(16, 23, 28, 0.84);
+  backdrop-filter: blur(20px);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45);
+  max-width: calc(100% - 40px);
+  overflow-x: auto;
+}
+.dock-button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: 11px;
+  font-weight: 500;
+  color: #b7c4ca;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.dock-button svg {
+  width: 14px;
+  height: 14px;
+}
+.dock-button:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--mint);
+}
+.dock-button.panel-open {
+  background: rgba(181, 232, 211, 0.14);
+  color: var(--mint);
+}
+.dock-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--mint);
+  box-shadow: 0 0 8px rgba(181, 232, 211, 0.7);
+  display: none;
+}
+.dock-button.feature-active .dock-dot {
+  display: inline-block;
 }
 .interaction-hint svg {
   width: 13px;
@@ -730,14 +785,216 @@ h1 span {
   margin: 10px 8px;
   line-height: 1.6;
 }
-.layers-panel {
+.side-panel {
   position: absolute;
   right: 96px;
   top: 50%;
-  transform: translateY(-35%);
-  width: 292px;
+  transform: translateY(-42%);
+  width: 306px;
+  max-height: calc(100dvh - 210px);
+  overflow-y: auto;
   padding: 20px;
   z-index: 12;
+}
+.clock-readout {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: rgba(10, 16, 20, 0.65);
+  margin-bottom: 16px;
+}
+.clock-readout strong {
+  display: block;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 18px;
+  font-weight: 500;
+  color: #eef3f2;
+  letter-spacing: 0.4px;
+}
+.clock-readout small {
+  display: block;
+  font-size: 10px;
+  color: #8c9aa1;
+  margin-top: 2px;
+}
+.slider-block {
+  margin-bottom: 14px;
+}
+.slider-labels {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.mono-meta {
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 10px;
+  color: #9bb0b4;
+}
+.side-panel input[type="range"] {
+  width: 100%;
+  accent-color: var(--mint);
+  cursor: pointer;
+}
+.control-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+.chip-group {
+  display: flex;
+  gap: 4px;
+}
+.pill-chip,
+.preset-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.03);
+  font-size: 10px;
+  font-family: "Space Grotesk", sans-serif;
+  color: #b5c2c8;
+}
+.pill-chip svg,
+.preset-chip svg {
+  width: 12px;
+  height: 12px;
+}
+.pill-chip:hover,
+.preset-chip:hover {
+  border-color: rgba(181, 232, 211, 0.45);
+  color: var(--mint);
+}
+.pill-chip.active,
+.preset-chip.active {
+  border-color: #8abb9e;
+  background: rgba(152, 203, 175, 0.14);
+  color: var(--mint);
+}
+.action-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
+  font-size: 11px;
+  font-weight: 500;
+  color: #dce6e5;
+}
+.action-button svg {
+  width: 13px;
+  height: 13px;
+}
+.action-button:hover {
+  border-color: rgba(181, 232, 211, 0.5);
+  color: var(--mint);
+}
+.action-button.active {
+  border-color: #8abb9e;
+  background: rgba(152, 203, 175, 0.16);
+  color: var(--mint);
+}
+.action-button.wide {
+  width: 100%;
+  height: 36px;
+  margin-top: 10px;
+}
+.panel-subhead {
+  display: block;
+  margin-bottom: 8px;
+}
+.preset-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+.panel-divider {
+  height: 1px;
+  background: var(--line);
+  margin: 16px 0;
+}
+.toggle-row {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 10px;
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  text-align: left;
+}
+.toggle-row.selected {
+  border-color: #8abb9e;
+  background: rgba(152, 203, 175, 0.07);
+}
+.toggle-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  background: rgba(181, 232, 211, 0.1);
+  color: var(--mint);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+.toggle-icon svg {
+  width: 15px;
+  height: 15px;
+}
+.toggle-row strong {
+  display: block;
+  font-size: 12px;
+  font-weight: 500;
+}
+.toggle-row small {
+  display: block;
+  font-size: 9px;
+  color: #8c9a9f;
+  margin-top: 3px;
+}
+.toggle-switch {
+  margin-left: auto;
+  width: 30px;
+  height: 17px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  position: relative;
+  flex-shrink: 0;
+  transition: background 0.2s;
+}
+.toggle-switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #d8e2e3;
+  transition: transform 0.2s, background 0.2s;
+}
+.toggle-row.selected .toggle-switch {
+  background: rgba(181, 232, 211, 0.35);
+}
+.toggle-row.selected .toggle-switch::after {
+  transform: translateX(13px);
+  background: var(--mint);
 }
 .panel-heading {
   display: flex;
@@ -1185,9 +1442,18 @@ dialog a svg {
     min-width: 0;
   }
   .interaction-hint {
-    bottom: 88px;
+    bottom: 138px;
     font-size: 7px;
     gap: 5px;
+  }
+  .demo-dock {
+    bottom: 90px;
+    padding: 3px;
+  }
+  .dock-button {
+    height: 30px;
+    padding: 0 9px;
+    font-size: 10px;
   }
   .interaction-hint svg {
     width: 10px;
@@ -1213,12 +1479,12 @@ dialog a svg {
     font-size: 7px;
     white-space: nowrap;
   }
-  .layers-panel {
+  .side-panel {
     right: 65px;
     top: auto;
-    bottom: 102px;
+    bottom: 132px;
     transform: none;
-    width: 270px;
+    width: 274px;
     padding: 17px;
   }
   .toast {

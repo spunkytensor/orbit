@@ -24,10 +24,17 @@ import {
   LocateFixed,
   Keyboard,
   Orbit,
+  Sun,
+  Play,
+  Pause,
+  Sunrise,
+  Sparkles,
+  RotateCcw,
 } from "lucide";
+import { JulianDate } from "cesium";
 import "cesium/Build/Cesium/Widgets/widgets.css";
 import "./style.css";
-import { createGlobe, type Globe } from "./globe";
+import { createGlobe, type ClockState, type Globe } from "./globe";
 import {
   places,
   parseCoordinates,
@@ -36,6 +43,14 @@ import {
   formatDistance,
   type Place,
 } from "./places";
+import {
+  SEASON_PRESETS,
+  formatUtcDate,
+  formatUtcTime,
+  setUtcMinutesOfDay,
+  subsolarPoint,
+  utcMinutesOfDay,
+} from "./sunlight";
 
 const icon = (name: string, cls = "") =>
   `<i data-lucide="${name}" class="${cls}"></i>`;
@@ -63,6 +78,12 @@ const icons = () =>
       LocateFixed,
       Keyboard,
       Orbit,
+      Sun,
+      Play,
+      Pause,
+      Sunrise,
+      Sparkles,
+      RotateCcw,
     },
   });
 const $ = <T extends HTMLElement = HTMLElement>(selector: string) =>
@@ -97,13 +118,46 @@ $("#app").innerHTML = `
     <button id="fullscreen" class="standalone" title="Toggle fullscreen" aria-label="Toggle fullscreen">${icon("maximize")}</button>
   </div>
 
-  <section id="layers-panel" class="panel layers-panel" aria-label="Map layers" hidden>
+  <section id="layers-panel" class="panel side-panel layers-panel" aria-label="Map layers" hidden>
     <div class="panel-heading"><h2>Your perspective</h2><button class="mini-button" id="close-layers" aria-label="Close layers">${icon("x")}</button></div>
     <span class="eyebrow">EARTH IMAGERY</span>
     <button class="layer-option selected" data-layer="satellite" aria-pressed="true"><span class="layer-thumb satellite-thumb"></span><span><strong>Satellite</strong><small>High-resolution · Esri</small></span>${icon("check")}</button>
     <button class="layer-option" data-layer="nasa" aria-pressed="false"><span class="layer-thumb nasa-thumb"></span><span><strong>Blue Marble</strong><small>Global composite · NASA</small></span>${icon("check")}</button>
     <p class="layer-note">NASA is a 500 m/pixel composite. Choose Satellite for detailed close-up views.</p>
   </section>
+
+  <section id="sunlight-panel" class="panel side-panel" aria-label="Solar terminator and night lights" hidden>
+    <div class="panel-heading"><h2>Solar &amp; Night</h2><button class="mini-button" id="close-sunlight" aria-label="Close sunlight controls">${icon("x")}</button></div>
+    <div class="clock-readout">
+      <div><strong id="solar-time">12:00 UTC</strong><small id="solar-date">Dec 13, 2026</small></div>
+      <button id="solar-live" class="pill-chip active" type="button">${icon("rotate-ccw")} Live</button>
+    </div>
+    <div class="slider-block">
+      <div class="slider-labels"><span class="eyebrow">SOLAR TIME (UTC)</span><span id="subsolar-readout" class="mono-meta">0.0° N · 0.0° E</span></div>
+      <input id="solar-slider" type="range" min="0" max="1439" step="1" value="720" aria-label="Solar time of day in UTC minutes" />
+    </div>
+    <div class="control-row">
+      <button id="solar-play" class="action-button" type="button">${icon("play")} <span>Play</span></button>
+      <div class="chip-group" role="group" aria-label="Playback speed">
+        <button class="pill-chip" data-speed="900" type="button">15m/s</button>
+        <button class="pill-chip active" data-speed="3600" type="button">1h/s</button>
+        <button class="pill-chip" data-speed="10800" type="button">3h/s</button>
+      </div>
+    </div>
+    <span class="eyebrow panel-subhead">SEASONS</span>
+    <div class="preset-grid">${SEASON_PRESETS.map((p) => `<button class="preset-chip" data-season="${p.iso}" type="button" title="${p.detail}">${p.shortLabel}</button>`).join("")}</div>
+    <div class="panel-divider"></div>
+    <button id="night-lights-toggle" class="toggle-row selected" type="button" aria-pressed="true">
+      <span class="toggle-icon">${icon("sparkles")}</span>
+      <span><strong>City Lights</strong><small>NASA VIIRS Black Marble on night side</small></span>
+      <span class="toggle-switch" aria-hidden="true"></span>
+    </button>
+    <button id="chase-dawn" class="action-button wide" type="button">${icon("sunrise")} <span>Chase the Dawn</span></button>
+  </section>
+
+  <nav class="demo-dock" aria-label="Interactive demonstrations">
+    <button id="dock-sunlight" class="dock-button" type="button" aria-expanded="false" aria-controls="sunlight-panel">${icon("sun")}<span>Sunlight</span><span class="dock-dot" aria-hidden="true"></span></button>
+  </nav>
 
   <div id="toast" class="toast" role="status" hidden></div>
   <div class="interaction-hint">${icon("mouse")} Scroll to zoom <span>·</span>${icon("move")} Drag to explore <button id="help" aria-label="Navigation help">${icon("info")}</button></div>
@@ -242,12 +296,110 @@ $("#fullscreen").onclick = async () => {
     notify("Fullscreen is not available in this browser.");
   }
 };
-function toggleLayers(show: boolean) {
-  $("#layers-panel").hidden = !show;
-  $("#layers").setAttribute("aria-expanded", String(show));
+const panels: { panelId: string; buttonId: string }[] = [
+  { panelId: "layers-panel", buttonId: "layers" },
+  { panelId: "sunlight-panel", buttonId: "dock-sunlight" },
+];
+function setOpenPanel(panelId: string | null) {
+  for (const entry of panels) {
+    const show = entry.panelId === panelId;
+    $(`#${entry.panelId}`).hidden = !show;
+    $(`#${entry.buttonId}`).setAttribute("aria-expanded", String(show));
+    $(`#${entry.buttonId}`).classList.toggle("panel-open", show);
+  }
 }
-$("#layers").onclick = () => toggleLayers($("#layers-panel").hidden !== false);
-$("#close-layers").onclick = () => toggleLayers(false);
+function togglePanel(panelId: string) {
+  const isHidden = $(`#${panelId}`).hidden;
+  setOpenPanel(isHidden ? panelId : null);
+}
+$("#layers").onclick = () => togglePanel("layers-panel");
+$("#close-layers").onclick = () => setOpenPanel(null);
+$("#dock-sunlight").onclick = () => togglePanel("sunlight-panel");
+$("#close-sunlight").onclick = () => setOpenPanel(null);
+
+let solarSpeed = 3600;
+let solarPlaying = false;
+let lastPlayRendered: boolean | null = null;
+let lastDawnRendered: boolean | null = null;
+function syncClockUI(state: ClockState) {
+  solarPlaying = state.speed !== 0 && !state.live;
+  $("#solar-time").textContent = formatUtcTime(state.time);
+  $("#solar-date").textContent = formatUtcDate(state.time);
+  const slider = $<HTMLInputElement>("#solar-slider");
+  if (document.activeElement !== slider) {
+    slider.value = String(utcMinutesOfDay(state.time));
+  }
+  const sun = subsolarPoint(state.time);
+  $("#subsolar-readout").textContent =
+    `${Math.abs(sun.latitude).toFixed(1)}° ${sun.latitude < 0 ? "S" : "N"} · ${Math.abs(sun.longitude).toFixed(1)}° ${sun.longitude < 0 ? "W" : "E"}`;
+  $("#solar-live").classList.toggle("active", state.live);
+  let needsIcons = false;
+  if (lastPlayRendered !== solarPlaying) {
+    lastPlayRendered = solarPlaying;
+    const playBtn = $("#solar-play");
+    playBtn.classList.toggle("active", solarPlaying);
+    playBtn.innerHTML = `${icon(solarPlaying ? "pause" : "play")} <span>${solarPlaying ? "Pause" : "Play"}</span>`;
+    needsIcons = true;
+  }
+  $("#night-lights-toggle").classList.toggle("selected", state.nightLights);
+  $("#night-lights-toggle").setAttribute("aria-pressed", String(state.nightLights));
+  if (lastDawnRendered !== state.chaseDawn) {
+    lastDawnRendered = state.chaseDawn;
+    const dawnBtn = $("#chase-dawn");
+    dawnBtn.classList.toggle("active", state.chaseDawn);
+    dawnBtn.innerHTML = `${icon("sunrise")} <span>${state.chaseDawn ? "Chasing the Dawn" : "Chase the Dawn"}</span>`;
+    needsIcons = true;
+  }
+  $("#dock-sunlight").classList.toggle(
+    "feature-active",
+    !state.live || state.chaseDawn,
+  );
+  if (needsIcons) icons();
+}
+
+$<HTMLInputElement>("#solar-slider").oninput = (event) => {
+  const minutes = Number((event.target as HTMLInputElement).value);
+  ready((g) => {
+    g.setTimeSpeed(0);
+    g.setChaseDawn(false);
+    g.setTime(setUtcMinutesOfDay(g.getTime(), minutes));
+  });
+};
+$("#solar-play").onclick = () =>
+  ready((g) => {
+    if (solarPlaying) {
+      g.setTimeSpeed(0);
+      g.setChaseDawn(false);
+    } else {
+      g.setTimeSpeed(solarSpeed);
+    }
+  });
+$("#solar-live").onclick = () => ready((g) => g.setTime(null));
+document.querySelectorAll<HTMLButtonElement>("[data-speed]").forEach(
+  (button) =>
+    (button.onclick = () => {
+      solarSpeed = Number(button.dataset.speed);
+      document
+        .querySelectorAll("[data-speed]")
+        .forEach((el) => el.classList.toggle("active", el === button));
+      ready((g) => {
+        if (solarPlaying) g.setTimeSpeed(solarSpeed);
+      });
+    }),
+);
+document.querySelectorAll<HTMLButtonElement>("[data-season]").forEach(
+  (button) =>
+    (button.onclick = () =>
+      ready((g) => {
+        g.setTimeSpeed(0);
+        g.setChaseDawn(false);
+        g.setTime(JulianDate.fromIso8601(button.dataset.season!));
+      })),
+);
+$("#night-lights-toggle").onclick = () =>
+  ready((g) => g.setNightLights(!g.getClockState().nightLights));
+$("#chase-dawn").onclick = () =>
+  ready((g) => g.setChaseDawn(!g.getClockState().chaseDawn));
 document.querySelectorAll<HTMLButtonElement>("[data-layer]").forEach(
   (button) =>
     (button.onclick = () =>
@@ -433,7 +585,7 @@ for (const type of ["gesturestart", "gesturechange", "gestureend"]) {
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") {
     $("#search-results").hidden = true;
-    toggleLayers(false);
+    setOpenPanel(null);
     search.blur();
   }
   if ((event.ctrlKey || event.metaKey) && ["+", "=", "-"].includes(event.key)) {
@@ -508,6 +660,7 @@ createGlobe(
     $("#north svg").style.transform = `rotate(${-view.heading}deg)`;
   },
   notify,
+  syncClockUI,
 )
   .then((value) => {
     globe = value;
