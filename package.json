@@ -20,7 +20,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "cesium": "^1.147.0",
+    "cesium": "^1.148.1",
     "lucide": "^1.70.0"
   },
   "devDependencies": {
