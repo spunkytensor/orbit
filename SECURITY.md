@@ -67,10 +67,8 @@ Optional, public-only CodeQL runs JavaScript/TypeScript security-extended analys
 and on demand. Findings appear in GitHub code scanning; successful analysis alone
 does not mean no vulnerabilities were found. Actions use immutable commit pins,
 read-only permissions except CodeQL result upload and the release-only evidence
-upload, and bounded job timeouts. Existing npm, regression, and CodeQL jobs use
-Blacksmith Ubuntu 24.04 runners; the repository must have access to that
-integration. Trivy uses GitHub-hosted Ubuntu 24.04. Actions minutes/storage and
-existing runner billing still apply; this is not a promise of zero CI costs.
+upload, and bounded job timeouts. All jobs use GitHub-hosted Ubuntu 24.04
+runners.
 
 Maintainers should enable dependency graph/Dependabot alerts, private vulnerability
 reporting, secret scanning and push protection in GitHub settings where available.
