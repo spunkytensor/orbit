@@ -40,7 +40,7 @@ Do not disable the engine guards or use `--force` to bypass these controls.
 
 ## Automated checks
 
-GitHub Actions uses Blacksmith Ubuntu 24.04 runners for all jobs. It runs the
+GitHub Actions uses GitHub-hosted Ubuntu 24.04 runners for all jobs. It runs the
 age-gated install, all Vitest regressions, the strict TypeScript check
 and production build on Node 22 and 24 for pull requests and pushes to `main`.
 After building, run `node --test scripts/check-dist.mjs` to verify emitted JS/CSS,
